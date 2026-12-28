@@ -108,8 +108,17 @@ pub fn verify_binary(
         .map(|(seed, edges, _)| (seed.display().to_string(), *edges))
         .collect();
     let execution_ok = !valid_seeds.is_empty();
+    let excluded_seeds = seed_status.len().saturating_sub(valid_seeds.len());
     let execution_detail = if execution_ok {
-        "all valid seeds exited successfully".to_owned()
+        if excluded_seeds == 0 {
+            "all valid seeds exited successfully".to_owned()
+        } else {
+            format!(
+                "{} valid seed(s) exited successfully; {} seed(s) crashed, timed out, or lacked coverage",
+                valid_seeds.len(),
+                excluded_seeds
+            )
+        }
     } else {
         format!(
             "no valid seeds; {} seed(s) crashed, timed out, or lacked coverage",
@@ -199,11 +208,7 @@ fn build_oracles(verdicts: OracleVerdicts) -> Vec<OracleResult> {
         OracleResult {
             name: "judge_execution".to_owned(),
             passed: verdicts.execution_ok,
-            detail: if verdicts.execution_ok {
-                "all valid seeds exited successfully".to_owned()
-            } else {
-                verdicts.execution_detail
-            },
+            detail: verdicts.execution_detail,
         },
         OracleResult {
             name: "judge_stderr".to_owned(),
@@ -321,6 +326,21 @@ fn showmap_edges(
     Ok(text.lines().filter(|line| !line.trim().is_empty()).count())
 }
 
+fn stability_env(options: &OracleOptions, detect_leaks: bool) -> Vec<(String, String)> {
+    let mut env: Vec<(String, String)> = options
+        .env
+        .iter()
+        .filter(|(key, _)| key != "ASAN_OPTIONS")
+        .cloned()
+        .collect();
+    let leak_flag = u8::from(detect_leaks);
+    env.push((
+        "ASAN_OPTIONS".to_owned(),
+        format!("detect_leaks={leak_flag}:abort_on_error=1:symbolize=1"),
+    ));
+    env
+}
+
 fn judge_stability(
     binary: &Path,
     seed: &Path,
@@ -333,19 +353,14 @@ fn judge_stability(
             detail: "stability check disabled by configuration".to_owned(),
         });
     }
-    let mut env: Vec<(String, String)> = options
-        .env
-        .iter()
-        .filter(|(key, _)| key != "ASAN_OPTIONS")
-        .cloned()
-        .collect();
-    env.push((
-        "ASAN_OPTIONS".to_owned(),
-        "detect_leaks=1:abort_on_error=1:symbolize=1".to_owned(),
-    ));
+    let leak_env = stability_env(options, true);
+    let no_leak_env = stability_env(options, false);
     let started = Instant::now();
-    for iteration in 1..=5 {
-        let run = run_process(binary, seed, Duration::from_secs(1), &env)?;
+    let mut degraded = false;
+    let mut iteration = 1_usize;
+    while iteration <= 5 {
+        let env = if degraded { &no_leak_env } else { &leak_env };
+        let run = run_process(binary, seed, Duration::from_secs(1), env)?;
         if run.timed_out {
             return Ok(OracleResult {
                 name: "judge_stability".to_owned(),
@@ -353,15 +368,22 @@ fn judge_stability(
                 detail: format!("iteration {iteration} timed out"),
             });
         }
-        if !run.success {
-            if lsan_unavailable(&run.stderr) {
+        if lsan_unavailable(&run.stderr) {
+            if degraded {
                 return Ok(OracleResult {
                     name: "judge_stability".to_owned(),
-                    passed: true,
-                    detail: "LeakSanitizer is unavailable in this environment; stability check degraded gracefully"
-                        .to_owned(),
+                    passed: false,
+                    detail: format!(
+                        "iteration {iteration} failed after LeakSanitizer degradation: {}",
+                        first_line(&run.stderr)
+                    ),
                 });
             }
+            degraded = true;
+            iteration = 1;
+            continue;
+        }
+        if !run.success {
             return Ok(OracleResult {
                 name: "judge_stability".to_owned(),
                 passed: false,
@@ -372,14 +394,7 @@ fn judge_stability(
                 ),
             });
         }
-        if lsan_unavailable(&run.stderr) {
-            return Ok(OracleResult {
-                name: "judge_stability".to_owned(),
-                passed: true,
-                detail: "LeakSanitizer is unavailable in this environment; stability check degraded gracefully"
-                    .to_owned(),
-            });
-        }
+        iteration += 1;
     }
     let elapsed = started.elapsed();
     if elapsed >= Duration::from_secs(5) {
@@ -392,13 +407,21 @@ fn judge_stability(
             ),
         });
     }
+    let detail = if degraded {
+        format!(
+            "LeakSanitizer is unavailable in this environment; five no-leak stability invocations exited 0 in {} ms",
+            elapsed.as_millis()
+        )
+    } else {
+        format!(
+            "five LeakSanitizer-enabled invocations exited 0 in {} ms",
+            elapsed.as_millis()
+        )
+    };
     Ok(OracleResult {
         name: "judge_stability".to_owned(),
         passed: true,
-        detail: format!(
-            "five LeakSanitizer-enabled invocations exited 0 in {} ms",
-            elapsed.as_millis()
-        ),
+        detail,
     })
 }
 

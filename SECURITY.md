@@ -20,11 +20,11 @@ REDZONE produces analysis and evidence artifacts. It never emits shellcode, ROP/
 | Git diff | Ranges reject leading `-` and control characters; `git diff ... --` terminates revisions. |
 | Local dashboard | CSP, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Cache-Control: no-store`; loopback `Host` validation blocks DNS rebinding. |
 | LLM endpoint | Loopback-only by default, resolved-IP loopback verification on every `SocketAddr`, CRLF/control rejection, explicit `--allow-remote` for HTTP LAN endpoints with an optional Bearer key. |
-| Agentic harness loop | Pre-compile static safety gate rejects `main()`, process execution, sockets, file removal, permission changes, dynamic loading and inline assembly before compiling or running LLM-proposed C. |
+| Agentic harness loop | Pre-compile static safety gate rejects `main()`, process execution (`system`, `popen`, `exec*`, `posix_spawn*`, `syscall`), sockets, filesystem mutation (`fopen`, `open`, `rename`, `unlink`, `remove`, `chmod`, `chown`, `mkdir`, `symlink`), dynamic loading (`dlopen`, `dlsym`), inline assembly, token pasting (`##`) and comment/line-continuation obfuscation before compiling or running LLM-proposed C. |
 | GDB lab | Breakpoint file paths containing CR, LF, NUL, semicolons, quotes, backticks, whitespace or control characters are rejected. |
 | SVG output | All dynamic influence/heap strings are XML-escaped. |
-| Build flags | `--no-sanitize` values must match `^[a-z0-9_-]+$`; harness `--cleanup` must be a C identifier; `--jmpbuf` rejects CR/LF/semicolons/control characters. |
-| Container | Runtime runs as unprivileged `uid=10001(redzone)`, with `WORKDIR /work`. |
+| Build flags | `--no-sanitize` values must match `^[a-z0-9_-]+$`; harness `--cleanup` must be a C identifier; `--jmpbuf` accepts only a C identifier or member chain (`redzone_ctx->jmpbuf`, `ctx.jmp`, `jb`) with letters, digits, underscores, `->` and `.` (no calls, commas, operators or control characters). |
+| Container | Runtime runs as unprivileged `uid=10001(redzone)`, with `WORKDIR /work`; the non-root container is the real execution boundary for LLM-proposed code because the static C gate is a lexical filter over an advanced language and cannot prove absence of every evasion. |
 
 ## Data handling
 

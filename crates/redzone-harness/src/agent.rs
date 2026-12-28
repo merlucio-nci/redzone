@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use redzone_llm::{LlmClient, LlmConfig, agent_harness_prompt, extract_code};
 use redzone_surface::{EntryPoint, SurfaceReport, mine_usage_examples};
 
+use crate::compile::compile_harness;
 use crate::error::HarnessError;
 use crate::model::{
     HarnessCompileOptions, HarnessOptions, OracleOptions, OracleResult, Verification,
@@ -79,6 +80,7 @@ pub fn synthesize_with_llm(
             Ok(harness) => match attempt_source(&harness.source, &workspace, 0, options) {
                 Ok(verification) if verification.passed => {
                     write_harness(&options.out, &harness.source)?;
+                    persist_compiled(&options.out, options)?;
                     return Ok(AgentHarnessReport {
                         accepted: true,
                         iterations: 0,
@@ -163,6 +165,7 @@ pub fn synthesize_with_llm(
         match attempt_source(&candidate, &workspace, iteration, options) {
             Ok(verification) if verification.passed => {
                 write_harness(&options.out, &candidate)?;
+                persist_compiled(&options.out, options)?;
                 return Ok(AgentHarnessReport {
                     accepted: true,
                     iterations: iteration,
@@ -219,17 +222,97 @@ pub fn synthesize_with_llm(
     })
 }
 
+fn strip_comments_and_continuations(source: &str) -> String {
+    let bytes = source.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut index = 0_usize;
+    while index < bytes.len() {
+        if bytes[index] == b'/' && index + 1 < bytes.len() && bytes[index + 1] == b'/' {
+            while index < bytes.len() && bytes[index] != b'\n' {
+                index += 1;
+            }
+            continue;
+        }
+        if bytes[index] == b'/' && index + 1 < bytes.len() && bytes[index + 1] == b'*' {
+            index += 2;
+            while index + 1 < bytes.len() && !(bytes[index] == b'*' && bytes[index + 1] == b'/') {
+                index += 1;
+            }
+            index = (index + 2).min(bytes.len());
+            out.push(b' ');
+            continue;
+        }
+        if bytes[index] == b'\\' && index + 1 < bytes.len() && bytes[index + 1] == b'\n' {
+            index += 2;
+            continue;
+        }
+        if bytes[index] == b'\\'
+            && index + 2 < bytes.len()
+            && bytes[index + 1] == b'\r'
+            && bytes[index + 2] == b'\n'
+        {
+            index += 3;
+            continue;
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 pub fn validate_candidate(source: &str) -> Result<(), String> {
     if !source.contains("LLVMFuzzerTestOneInput") {
         return Err("candidate does not define LLVMFuzzerTestOneInput".to_owned());
     }
-    let lower = source.to_ascii_lowercase();
+    if source.contains("##") {
+        return Err("candidate uses preprocessor token pasting (`##`)".to_owned());
+    }
+    let normalized = strip_comments_and_continuations(source);
+    let lower = normalized.to_ascii_lowercase();
     if contains_call_identifier(&lower, "main") {
         return Err("candidate defines main()".to_owned());
     }
     for forbidden in [
-        "system", "popen", "execve", "execl", "execvp", "execv", "fork", "vfork", "socket",
-        "connect", "unlink", "remove", "chmod", "chown", "setuid", "setgid", "dlopen", "asm",
+        "system",
+        "popen",
+        "execve",
+        "execle",
+        "execlp",
+        "execl",
+        "execvpe",
+        "execvp",
+        "execv",
+        "fork",
+        "vfork",
+        "posix_spawnp",
+        "posix_spawn",
+        "socket",
+        "connect",
+        "unlink",
+        "remove",
+        "rename",
+        "renameat",
+        "chmod",
+        "chown",
+        "setuid",
+        "setgid",
+        "dlopen",
+        "dlsym",
+        "dlvsym",
+        "fopen",
+        "freopen",
+        "fdopen",
+        "openat",
+        "open",
+        "creat",
+        "syscall",
+        "mkdir",
+        "rmdir",
+        "symlink",
+        "link",
+        "truncate",
+        "chdir",
+        "asm",
     ] {
         if contains_call_identifier(&lower, forbidden) {
             return Err(format!(
@@ -237,13 +320,18 @@ pub fn validate_candidate(source: &str) -> Result<(), String> {
             ));
         }
     }
-    for forbidden in ["posix_spawn", "__asm__", "__asm"] {
+    for forbidden in ["__asm__", "__asm"] {
         if contains_word(&lower, forbidden) {
             return Err(format!(
                 "candidate contains forbidden primitive `{forbidden}`"
             ));
         }
     }
+    Ok(())
+}
+
+fn persist_compiled(out: &Path, options: &AgentOptions) -> Result<(), HarnessError> {
+    let _ = compile_harness(out, &options.compile)?;
     Ok(())
 }
 
@@ -427,6 +515,25 @@ mod tests {
             assert!(
                 validate_candidate(source).is_ok(),
                 "expected acceptance for {source}"
+            );
+        }
+    }
+
+    #[test]
+    fn static_gate_rejects_file_mutation_and_lexical_evasions() {
+        for source in [
+            "int LLVMFuzzerTestOneInput(const uint8_t *d, size_t s) { FILE *f = fopen(\"/tmp/x\", \"w\"); if (f) fclose(f); return 0; }",
+            "int LLVMFuzzerTestOneInput(const uint8_t *d, size_t s) { int fd = open(\"/tmp/x\", 65, 0600); return fd; }",
+            "int LLVMFuzzerTestOneInput(const uint8_t *d, size_t s) { return (int)syscall(39); }",
+            "int LLVMFuzzerTestOneInput(const uint8_t *d, size_t s) { char *a[] = {\"/bin/true\", 0}; execvpe(\"/bin/true\", a, a); return 0; }",
+            "int LLVMFuzzerTestOneInput(const uint8_t *d, size_t s) { void *h = dlsym(RTLD_DEFAULT, \"puts\"); return h != 0; }",
+            "#define C(a,b) a##b\nint LLVMFuzzerTestOneInput(const uint8_t *d, size_t s) { C(sys,tem)(\"id\"); return 0; }",
+            "int LLVMFuzzerTestOneInput(const uint8_t *d, size_t s) { system /*x*/ (\"id\"); return 0; }",
+            "int LLVMFuzzerTestOneInput(const uint8_t *d, size_t s) { sys\\\ntem(\"id\"); return 0; }",
+        ] {
+            assert!(
+                validate_candidate(source).is_err(),
+                "expected rejection for {source}"
             );
         }
     }

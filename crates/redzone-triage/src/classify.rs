@@ -220,6 +220,7 @@ fn apply_casr_policy(report: &SanitizerReport, verdict: CasrVerdict) -> Classifi
         }
         BugClass::HeapBufferOverflow(AccessKind::Write)
         | BugClass::StackBufferOverflow(AccessKind::Write)
+        | BugClass::GlobalBufferOverflow(AccessKind::Write)
         | BugClass::DynamicStackBufferOverflow(AccessKind::Write)
         | BugClass::ContainerOverflow(AccessKind::Write)
         | BugClass::UseAfterFree(AccessKind::Write)
@@ -305,6 +306,7 @@ fn classify_without_casr(report: &SanitizerReport, error: &str) -> Classificatio
         },
         BugClass::HeapBufferOverflow(AccessKind::Write)
         | BugClass::StackBufferOverflow(AccessKind::Write)
+        | BugClass::GlobalBufferOverflow(AccessKind::Write)
         | BugClass::DynamicStackBufferOverflow(AccessKind::Write)
         | BugClass::ContainerOverflow(AccessKind::Write)
         | BugClass::UseAfterFree(AccessKind::Write)
@@ -699,5 +701,32 @@ mod tests {
         );
         assert_eq!(map_casr_severity("UNDEFINED"), Severity::Unknown);
         assert_eq!(map_casr_severity("SOMETHING_NEW"), Severity::Unknown);
+    }
+
+    #[test]
+    fn global_buffer_overflow_write_fallback_is_exploitable() {
+        let raw = "AddressSanitizer: global-buffer-overflow on address 0x10\n\
+                   WRITE of size 4 at 0x10 thread T0\n\
+                   #0 0x20 in glob_oob /src/g.c:5:1\n\
+                   #1 0x30 in main /src/g.c:20:1\n";
+        let report = parse(raw);
+        assert_eq!(
+            report.class,
+            BugClass::GlobalBufferOverflow(AccessKind::Write)
+        );
+        let classification = classify_without_casr(&report, "synthetic casr failure");
+        assert_eq!(classification.severity, Severity::Exploitable);
+        assert_eq!(classification.primitive, Primitive::OobWrite);
+    }
+
+    #[test]
+    fn global_buffer_overflow_write_with_casr_is_exploitable() {
+        let raw = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../redzone-core/tests/fixtures/asan_oob_write.txt"
+        ))
+        .replace("heap-buffer-overflow", "global-buffer-overflow");
+        let classification = classify(&parse(&raw));
+        assert_eq!(classification.severity, Severity::Exploitable);
     }
 }

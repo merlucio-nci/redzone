@@ -161,7 +161,7 @@ pub fn probe_lab(
         "This result is not a production exploitability claim and is NOT DISCLOSABLE.".to_owned(),
     ];
     let fresh_report = if setarch_available() {
-        match replay_with_setarch(target, input, timeout) {
+        match replay_with_setarch(target, input, timeout, template) {
             Ok(Some(fresh)) => {
                 notes.push(
                     "baseline replay under setarch -R matched the GDB lab address space".to_owned(),
@@ -262,6 +262,7 @@ fn replay_with_setarch(
     target: &Path,
     input: &[u8],
     timeout: Duration,
+    template: &[String],
 ) -> Result<Option<SanitizerReport>, AutopsyError> {
     let temp = tempfile::NamedTempFile::new()
         .map_err(|source| AutopsyError::io("create lab replay input", target, source))?;
@@ -270,6 +271,7 @@ fn replay_with_setarch(
     let mut options = ReplayOptions::new(target);
     options.timeout = timeout;
     options.command_prefix = vec!["setarch".to_owned(), "-R".to_owned()];
+    options.target_args = template.iter().map(std::ffi::OsString::from).collect();
     let replay = replay_input(temp.path(), &options)?;
     if replay.reproduced {
         Ok(Some(SanitizerReport::parse(&replay.sanitizer_report)))

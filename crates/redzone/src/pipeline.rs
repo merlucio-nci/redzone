@@ -52,6 +52,7 @@ pub struct FuzzArgs {
     pub no_dictionaries: bool,
     #[arg(
         long = "target-arg",
+        allow_hyphen_values = true,
         help = "Extra target argument after --; use @@ for file mode"
     )]
     pub target_args: Vec<String>,
@@ -73,6 +74,7 @@ pub struct HangsArgs {
     pub target: PathBuf,
     #[arg(
         long = "target-arg",
+        allow_hyphen_values = true,
         help = "Target argument template; @@ is replaced with the input path"
     )]
     pub target_args: Vec<String>,
@@ -103,6 +105,7 @@ pub struct CorpusArgs {
     pub output: PathBuf,
     #[arg(
         long = "target-arg",
+        allow_hyphen_values = true,
         help = "Extra target argument after --; use @@ for file mode"
     )]
     pub target_args: Vec<String>,
@@ -141,6 +144,7 @@ pub struct MinimizeArgs {
     pub out: PathBuf,
     #[arg(
         long = "target-arg",
+        allow_hyphen_values = true,
         help = "Extra target argument after --; use @@ for file mode"
     )]
     pub target_args: Vec<String>,
@@ -153,6 +157,8 @@ pub struct AdvisoryArgs {
     pub db: PathBuf,
     #[arg(long, help = "Campaign ID")]
     pub campaign: i64,
+    #[arg(long, help = "Disclosure contact embedded in drafted advisories")]
+    pub contact: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -176,6 +182,7 @@ pub struct BundleArgs {
 pub enum ReportFormat {
     Md,
     Json,
+    Osv,
     Sarif,
 }
 
@@ -221,6 +228,7 @@ pub struct BenchArgs {
     pub metric: String,
     #[arg(
         long = "target-arg",
+        allow_hyphen_values = true,
         help = "Extra target argument after --; use @@ for file mode"
     )]
     pub target_args: Vec<String>,
@@ -280,6 +288,8 @@ pub struct LlmArgs {
         help = "libAFLDriver archive path"
     )]
     pub driver: PathBuf,
+    #[arg(long, help = "Check endpoint and model availability, then exit")]
+    pub check: bool,
 }
 
 pub fn fuzz(args: &FuzzArgs) -> Result<(), CliError> {
@@ -314,11 +324,7 @@ pub fn fuzz(args: &FuzzArgs) -> Result<(), CliError> {
         .map(std::ffi::OsString::from)
         .collect();
     options.env = afl_env();
-    if args.no_forkserver {
-        options
-            .env
-            .push(("AFL_NO_FORKSRV".to_owned(), "1".to_owned()));
-    }
+    apply_fuzz_safety_limits(args, &mut options);
     let mut selected_dictionaries = dictionaries(args)?;
     if let Some(manifest) = &manifest
         && let Some(auto) = &manifest.auto_dictionary
@@ -415,6 +421,7 @@ pub fn corpus(args: &CorpusArgs) -> Result<(), CliError> {
         .iter()
         .map(std::ffi::OsString::from)
         .collect();
+    options.env = afl_env();
     let outcome = cmin(&options)?;
     println!(
         "corpus: input={} output={} path={}",
@@ -480,7 +487,12 @@ pub fn minimize(args: &MinimizeArgs) -> Result<(), CliError> {
     std::fs::create_dir_all(&args.out)?;
     let crashes = store.crashes_for_campaign(args.campaign)?;
     let groups = group_crashes(&crashes);
-    let replay = ReplayOptions::new(&target);
+    let mut replay = ReplayOptions::new(&target);
+    replay.target_args = args
+        .target_args
+        .iter()
+        .map(std::ffi::OsString::from)
+        .collect();
     let mut minimized = 0;
     let mut skipped = 0;
     for group in groups.iter().filter(|group| group.stack_hash().is_some()) {
@@ -496,6 +508,7 @@ pub fn minimize(args: &MinimizeArgs) -> Result<(), CliError> {
             std::fs::remove_file(&minimized_path)?;
         }
         let mut options = TminOptions::new(&target, &original, &minimized_path);
+        options.env = afl_env();
         options.target_args = args
             .target_args
             .iter()
@@ -534,7 +547,10 @@ pub fn advisory(args: &AdvisoryArgs) -> Result<(), CliError> {
         if group.stack_hash().is_none() {
             continue;
         }
-        let advisory = Advisory::draft(&campaign.target, group, campaign.tree_provenance)?;
+        let mut advisory = Advisory::draft(&campaign.target, group, campaign.tree_provenance)?;
+        if let Some(contact) = &args.contact {
+            advisory = advisory.with_contact(contact.clone());
+        }
         drafted += 1;
         println!("--- {} ---", advisory.id);
         print!("{}", advisory.to_markdown());
@@ -607,7 +623,7 @@ pub fn report(args: &ReportArgs) -> Result<(), CliError> {
             .map(Advisory::to_markdown)
             .collect::<Vec<_>>()
             .join("\n---\n"),
-        ReportFormat::Json => {
+        ReportFormat::Json | ReportFormat::Osv => {
             let values = advisories
                 .iter()
                 .map(|advisory| {
@@ -725,6 +741,7 @@ pub fn bench(args: &BenchArgs) -> Result<(), CliError> {
     Ok(())
 }
 
+#[allow(clippy::too_many_lines)]
 pub fn llm(args: &LlmArgs) -> Result<(), CliError> {
     if args.ask.is_some() && args.harness.is_some() {
         return Err(invalid_input(
@@ -754,6 +771,9 @@ pub fn llm(args: &LlmArgs) -> Result<(), CliError> {
     );
     if !status.models.is_empty() {
         println!("models: {}", status.models.join(", "));
+    }
+    if args.check {
+        return Ok(());
     }
     if let Some(prompt) = &args.ask {
         let proposal = client.ask(prompt)?;
@@ -953,6 +973,74 @@ fn invalid_input(message: String) -> CliError {
     }
 }
 
+fn apply_fuzz_safety_limits(args: &FuzzArgs, options: &mut AflOptions) {
+    if args.no_forkserver {
+        options
+            .env
+            .push(("AFL_NO_FORKSRV".to_owned(), "1".to_owned()));
+    }
+    if findings_has_stats(&args.findings)
+        && !options.env.iter().any(|(key, _)| key == "AFL_AUTORESUME")
+    {
+        options
+            .env
+            .push(("AFL_AUTORESUME".to_owned(), "1".to_owned()));
+    }
+    if let Some(available) = available_memory_mib() {
+        let cap = memory_instance_cap(available);
+        if options.instances > cap {
+            eprintln!(
+                "warning: capping AFL++ instances from {} to {} (available memory {} MiB, {} MiB reserved, {} MiB per instance)",
+                options.instances, cap, available, 256, 128
+            );
+            options.instances = cap;
+        }
+    }
+}
+
+fn findings_has_stats(findings: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(findings) else {
+        return false;
+    };
+    entries
+        .filter_map(Result::ok)
+        .any(|entry| entry.path().join("fuzzer_stats").is_file())
+}
+
+fn available_memory_mib() -> Option<u64> {
+    let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let mem_available_kib = meminfo.lines().find_map(|line| {
+        line.strip_prefix("MemAvailable:")
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|value| value.parse::<u64>().ok())
+    })?;
+    let mut available_mib = mem_available_kib / 1024;
+    if let Ok(cgroup) = std::fs::read_to_string("/proc/self/cgroup")
+        && let Some(path) = cgroup
+            .lines()
+            .find_map(|line| line.split_once("::").map(|(_, value)| value.trim()))
+    {
+        let base = std::path::Path::new("/sys/fs/cgroup").join(path.trim_start_matches('/'));
+        if let Ok(max_text) = std::fs::read_to_string(base.join("memory.max"))
+            && let Ok(limit) = max_text.trim().parse::<u64>()
+        {
+            let current = std::fs::read_to_string(base.join("memory.current"))
+                .ok()
+                .and_then(|text| text.trim().parse::<u64>().ok())
+                .unwrap_or(0);
+            let cgroup_mib = limit.saturating_sub(current) / (1024 * 1024);
+            available_mib = available_mib.min(cgroup_mib);
+        }
+    }
+    Some(available_mib)
+}
+
+fn memory_instance_cap(available_mib: u64) -> usize {
+    let usable = available_mib.saturating_sub(256);
+    let cap = (usable / 128).max(1);
+    usize::try_from(cap).unwrap_or(usize::MAX)
+}
+
 fn replay_env() -> Vec<(String, String)> {
     vec![
         (
@@ -962,6 +1050,12 @@ fn replay_env() -> Vec<(String, String)> {
         (
             "UBSAN_OPTIONS".to_owned(),
             "print_stacktrace=1:halt_on_error=1".to_owned(),
+        ),
+        ("AFL_SKIP_CPUFREQ".to_owned(), "1".to_owned()),
+        ("AFL_NO_AFFINITY".to_owned(), "1".to_owned()),
+        (
+            "AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES".to_owned(),
+            "1".to_owned(),
         ),
     ]
 }

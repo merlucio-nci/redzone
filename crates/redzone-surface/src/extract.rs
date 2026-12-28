@@ -43,6 +43,7 @@ pub(crate) struct Extraction {
     pub diagnostics: Vec<DiagnosticView>,
     pub compile_commands: Option<PathBuf>,
     pub parse_failures: usize,
+    pub translation_units_truncated: usize,
     pub public_header: Option<PathBuf>,
     pub public_functions: BTreeSet<String>,
     pub call_graph: CallGraph,
@@ -65,18 +66,20 @@ pub(crate) fn extract(options: &SurfaceOptions) -> Result<Extraction, SurfaceErr
         .as_deref()
         .map(|header| crate::headers::public_header_closure(&root, header));
     let compile_commands = find_compile_commands(&root, options.compile_commands.as_deref());
-    let files = if let Some(path) = &compile_commands {
+    let (files, discovered_total) = if let Some(path) = &compile_commands {
         let commands = load_compile_commands(path)?;
         if commands.is_empty() {
             return Err(SurfaceError::NoSourceFiles { path: root.clone() });
         }
-        commands
+        let total = commands.len();
+        (commands, total)
     } else {
         let sources = find_sources(&root)?;
         if sources.is_empty() {
             return Err(SurfaceError::NoSourceFiles { path: root.clone() });
         }
-        sources
+        let total = sources.len();
+        let commands = sources
             .into_iter()
             .take(MAX_TRANSLATION_UNITS)
             .map(|file| CompileCommand {
@@ -84,8 +87,10 @@ pub(crate) fn extract(options: &SurfaceOptions) -> Result<Extraction, SurfaceErr
                 directory: root.clone(),
                 file,
             })
-            .collect()
+            .collect();
+        (commands, total)
     };
+    let translation_units_truncated = discovered_total.saturating_sub(MAX_TRANSLATION_UNITS);
 
     let _lock = CLANG_LOCK.lock().map_err(|_| SurfaceError::Clang {
         path: options.root.clone(),
@@ -154,6 +159,7 @@ pub(crate) fn extract(options: &SurfaceOptions) -> Result<Extraction, SurfaceErr
         diagnostics,
         compile_commands,
         parse_failures,
+        translation_units_truncated,
         public_header,
         public_functions,
         call_graph,

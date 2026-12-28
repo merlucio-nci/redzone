@@ -248,6 +248,9 @@ fn inspect_canary(file: &object::File<'_>, evidence: &mut Vec<String>) -> Mitiga
         evidence.push("__stack_chk_fail/__stack_chk_guard present".to_owned());
         MitigationState::Enabled
     } else {
+        evidence.push(
+            "no __stack_chk_fail/__stack_chk_guard symbol (stack canary disabled)".to_owned(),
+        );
         MitigationState::Disabled
     }
 }
@@ -262,6 +265,7 @@ fn inspect_fortify(file: &object::File<'_>, evidence: &mut Vec<String>) -> Mitig
         evidence.push("fortified *_chk symbols present".to_owned());
         MitigationState::Enabled
     } else {
+        evidence.push("no fortified __*_chk symbols present (fortify disabled)".to_owned());
         MitigationState::Disabled
     }
 }
@@ -351,6 +355,11 @@ where
     }
     if found_note {
         evidence.push("GNU property note scanned for CET".to_owned());
+        if ibt == MitigationState::Disabled || shstk == MitigationState::Disabled {
+            evidence.push("GNU property note leaves CET IBT/SHSTK disabled".to_owned());
+        }
+    } else {
+        evidence.push("no GNU property note found; CET IBT/SHSTK disabled".to_owned());
     }
     (ibt, shstk)
 }
@@ -425,5 +434,23 @@ mod tests {
         assert!(summary.contains("PIE=enabled"));
         assert!(summary.contains("RELRO=full"));
         assert!(summary.contains("CET=enabled/unknown"));
+    }
+
+    #[test]
+    fn disabled_states_carry_evidence() {
+        let path = std::env::current_exe().unwrap();
+        let hardening = inspect_binary(&path).unwrap();
+        let evidence = hardening.evidence.join(" ").to_ascii_lowercase();
+        if hardening.stack_canary == MitigationState::Disabled {
+            assert!(evidence.contains("stack_chk") || evidence.contains("canary"));
+        }
+        if hardening.fortify == MitigationState::Disabled {
+            assert!(evidence.contains("fortif") || evidence.contains("_chk"));
+        }
+        if hardening.cet_ibt == MitigationState::Disabled
+            || hardening.cet_shstk == MitigationState::Disabled
+        {
+            assert!(evidence.contains("cet") || evidence.contains("gnu property"));
+        }
     }
 }

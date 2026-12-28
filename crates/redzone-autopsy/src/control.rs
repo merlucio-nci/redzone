@@ -251,8 +251,9 @@ pub fn probe_control_guided(
             ));
             continue;
         }
-        let matches = matches_for_probe(&gdb, &pattern, pattern_length);
+        let mut matches = matches_for_probe(&gdb, &pattern, pattern_length);
         if !matches.is_empty() {
+            apply_header_offset(&mut matches, header);
             notes.push(format!(
                 "cyclic pattern matched with {header}-byte original header preserved"
             ));
@@ -278,6 +279,12 @@ pub fn probe_control_guided(
         pattern_length,
         notes,
     })
+}
+
+fn apply_header_offset(matches: &mut [ControlledTarget], header: usize) {
+    for matched in matches {
+        matched.input_offset = matched.input_offset.saturating_add(header);
+    }
 }
 
 fn guided_spans(input: &[u8], influence: &InfluenceMap) -> Vec<(usize, usize)> {
@@ -924,5 +931,19 @@ mod tests {
             "abort_on_error=1:detect_leaks=0"
         );
         assert_eq!(gdb_asan_options_with(""), "detect_leaks=0");
+    }
+
+    #[test]
+    fn header_offset_is_added_to_cyclic_matches() {
+        let mut matches = vec![ControlledTarget {
+            target: "Stack[RSP+0x30]".to_owned(),
+            observed_value: 0x4141,
+            input_offset: 0x18,
+            controlled_bytes: 8,
+            endianness: "little".to_owned(),
+            method: "debruijn_cyclic".to_owned(),
+        }];
+        apply_header_offset(&mut matches, 8);
+        assert_eq!(matches[0].input_offset, 0x20);
     }
 }

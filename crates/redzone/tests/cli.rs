@@ -423,3 +423,159 @@ fn redzone_menu_quick_dossier_shortcut_runs() {
         "quick dossier wrote no artifacts"
     );
 }
+
+#[test]
+fn tui_non_tty_returns_error_without_panicking() {
+    use redzone_core::{Store, TreeProvenance};
+
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("redzone.db");
+    let findings = directory.path().join("findings");
+    std::fs::create_dir_all(&findings).unwrap();
+    {
+        let store = Store::open(&db).unwrap();
+        store
+            .create_campaign("fixture", TreeProvenance::Field)
+            .unwrap();
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_redzone"))
+        .args([
+            "tui",
+            "--db",
+            db.to_str().unwrap(),
+            "--campaign",
+            "1",
+            "--findings",
+            findings.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("interactive TTY"), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+}
+
+#[test]
+fn report_cli_accepts_osv_and_advisory_accepts_contact() {
+    use redzone_core::{Store, TreeProvenance};
+
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("redzone.db");
+    let store = Store::open(&db).unwrap();
+    let campaign = store
+        .create_campaign("fixture", TreeProvenance::Field)
+        .unwrap();
+    let report = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../redzone-core/tests/fixtures/asan_oob_write.txt"
+    ));
+    store.insert_crash(campaign, b"seed", report).unwrap();
+    let osv = Command::new(env!("CARGO_BIN_EXE_redzone"))
+        .args([
+            "report",
+            "--db",
+            db.to_str().unwrap(),
+            "--campaign",
+            "1",
+            "--format",
+            "osv",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        osv.status.success(),
+        "{}",
+        String::from_utf8_lossy(&osv.stderr)
+    );
+    let parsed: serde_json::Value = serde_json::from_slice(&osv.stdout).unwrap();
+    assert_eq!(parsed[0]["schema_version"], "1.6.0");
+    let advisory = Command::new(env!("CARGO_BIN_EXE_redzone"))
+        .args([
+            "advisory",
+            "--db",
+            db.to_str().unwrap(),
+            "--campaign",
+            "1",
+            "--contact",
+            "security@example.invalid",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        advisory.status.success(),
+        "{}",
+        String::from_utf8_lossy(&advisory.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&advisory.stdout);
+    assert!(stdout.contains("security@example.invalid"), "{stdout}");
+    assert!(!stdout.contains("replace with `--contact`"), "{stdout}");
+}
+
+#[test]
+fn llm_check_flag_is_accepted_by_the_cli() {
+    let output = Command::new(env!("CARGO_BIN_EXE_redzone"))
+        .args([
+            "llm",
+            "--check",
+            "--endpoint",
+            "http://127.0.0.1:9",
+            "--timeout",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_ne!(output.status.code(), Some(2), "{stderr}");
+    assert!(!stderr.contains("unexpected argument"), "{stderr}");
+}
+
+#[test]
+fn verify_exits_nonzero_when_an_oracle_fails() {
+    let has_tool = Command::new("afl-clang-lto")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success());
+    let driver = [
+        "/usr/lib/afl/libAFLDriver.a",
+        "/usr/local/lib/afl/libAFLDriver.a",
+    ]
+    .iter()
+    .find(|path| std::path::Path::new(path).is_file());
+    if !has_tool || driver.is_none() {
+        eprintln!("skipping verify exit test: AFL++ compiler/driver not installed");
+        return;
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let harness = directory.path().join("noop.c");
+    std::fs::write(
+        &harness,
+        "int LLVMFuzzerTestOneInput(const unsigned char *data, unsigned long size) { (void)data; (void)size; return 0; }\n",
+    )
+    .unwrap();
+    let seeds = directory.path().join("seeds");
+    std::fs::create_dir_all(&seeds).unwrap();
+    for (name, bytes) in [
+        ("a", b"A".as_slice()),
+        ("b", b"BBBB".as_slice()),
+        ("c", b"CCCCCC".as_slice()),
+    ] {
+        std::fs::write(seeds.join(name), bytes).unwrap();
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_redzone"))
+        .args([
+            "verify",
+            harness.to_str().unwrap(),
+            "--seeds",
+            seeds.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !output.status.success(),
+        "verify must fail closed: {stdout}"
+    );
+    assert!(stdout.contains("passed=false"), "{stdout}");
+    assert!(stdout.contains("FAIL"), "{stdout}");
+}

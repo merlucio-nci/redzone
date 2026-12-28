@@ -240,6 +240,8 @@ fn run_git_with_protocol(
 
 fn git_value(root: &Path, args: &[&str]) -> Option<String> {
     let output = Command::new("git")
+        .arg("-c")
+        .arg("safe.directory=*")
         .arg("-C")
         .arg(root)
         .arg("-c")

@@ -11,6 +11,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         curl \
         git \
         libclang-19-dev \
+        libclang-rt-19-dev \
         lld-19 \
         llvm-19-dev \
         meson \
@@ -29,6 +30,8 @@ RUN update-alternatives --install /usr/bin/clang clang /usr/bin/clang-19 100 \
 RUN git clone --depth 1 --branch v5.03c https://github.com/AFLplusplus/AFLplusplus.git /tmp/AFLplusplus \
     && make -C /tmp/AFLplusplus -j"$(nproc)" all LLVM_CONFIG=llvm-config-19 \
     && make -C /tmp/AFLplusplus install \
+    && mkdir -p /usr/share/doc/afl++-doc/afl \
+    && cp -r /tmp/AFLplusplus/dictionaries /usr/share/doc/afl++-doc/afl/dictionaries \
     && rm -rf /tmp/AFLplusplus
 
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
@@ -54,7 +57,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         cmake \
         gdb \
         git \
+        gzip \
         libclang-19-dev \
+        libclang-rt-19-dev \
         libgcc-s1 \
         libstdc++6 \
         libtool \
@@ -74,11 +79,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY --from=builder /usr/local/bin/afl-* /usr/local/bin/
 COPY --from=builder /usr/local/lib/afl /usr/local/lib/afl
+COPY --from=builder /usr/share/doc/afl++-doc /usr/share/doc/afl++-doc
+COPY --from=builder /src/scripts/e2e-smoke.sh /usr/local/share/redzone/e2e-smoke.sh
 COPY --from=builder /src/target/release/redzone /usr/local/bin/redzone
 
 RUN useradd -m -u 10001 -s /bin/sh redzone \
-    && mkdir -p /work \
-    && chown redzone:redzone /work
+    && mkdir -p /work /usr/lib/afl \
+    && chown redzone:redzone /work \
+    && ln -sf /usr/local/lib/afl/libAFLDriver.a /usr/lib/afl/libAFLDriver.a \
+    && chmod 0755 /usr/local/share/redzone/e2e-smoke.sh
 
 ENV LIBCLANG_PATH=/usr/lib/llvm-19/lib
 ENV PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin

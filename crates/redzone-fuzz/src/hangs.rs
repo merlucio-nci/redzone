@@ -93,7 +93,7 @@ pub fn triage_hangs(
             continue;
         }
         let frame = if gdb_available() {
-            symbolize_hang(target, &input, target_args)?
+            symbolize_hang(target, &input, target_args, timeout_ms)?
         } else {
             None
         };
@@ -186,6 +186,7 @@ fn symbolize_hang(
     target: &Path,
     input: &Path,
     template: &[String],
+    timeout_ms: u64,
 ) -> Result<Option<String>, FuzzError> {
     if !Command::new("timeout")
         .arg("--version")
@@ -194,6 +195,11 @@ fn symbolize_hang(
     {
         return Ok(None);
     }
+    let wait_seconds = if timeout_ms < 500 {
+        "0.500".to_owned()
+    } else {
+        format!("{}.{:03}", timeout_ms / 1000, timeout_ms % 1000)
+    };
     let directory = tempfile::tempdir()
         .map_err(|source| FuzzError::io("create hang gdb directory", input, source))?;
     let script = directory.path().join("hang-gdb.cmd");
@@ -204,7 +210,7 @@ fn symbolize_hang(
     .map_err(|source| FuzzError::io("write hang gdb script", &script, source))?;
     let args = expand_target_args(template, input);
     let output = Command::new("timeout")
-        .args(["-s", "INT", "1.5", "gdb", "-batch", "-nx", "-x"])
+        .args(["-s", "INT", &wait_seconds, "gdb", "-batch", "-nx", "-x"])
         .arg(&script)
         .arg("--args")
         .arg(target)

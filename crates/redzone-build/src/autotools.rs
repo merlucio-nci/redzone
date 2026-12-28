@@ -132,7 +132,7 @@ fn prepare_compile_wrappers(
 
 fn write_wrapper(path: &Path, real_env: &str) -> Result<(), BuildError> {
     let script = format!(
-        "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"${real_env}\" \"$@\" >> \"$REDZONE_COMPILE_LOG\"\nprintf '\\0' >> \"$REDZONE_COMPILE_LOG\"\nexec \"${real_env}\" \"$@\"\n"
+        "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"${{{real_env}}}\" \"$@\" \"\" >> \"$REDZONE_COMPILE_LOG\"\nexec \"${{{real_env}}}\" \"$@\"\n"
     );
     fs::write(path, script)
         .map_err(|source| BuildError::io("write compiler wrapper", path, source))?;

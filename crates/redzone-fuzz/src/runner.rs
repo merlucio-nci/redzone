@@ -1,6 +1,7 @@
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -268,6 +269,7 @@ impl AflOptions {
             max_report_bytes: self.max_report_bytes,
             env: self.replay_env.clone(),
             command_prefix: Vec::new(),
+            target_args: self.target_args.clone(),
         }
     }
 }
@@ -283,6 +285,8 @@ pub struct ReplayOptions {
     pub env: Vec<(String, String)>,
 
     pub command_prefix: Vec<String>,
+
+    pub target_args: Vec<OsString>,
 }
 
 impl ReplayOptions {
@@ -303,8 +307,29 @@ impl ReplayOptions {
                 ),
             ],
             command_prefix: Vec::new(),
+            target_args: Vec::new(),
         }
     }
+}
+
+fn replay_arguments(template: &[OsString], input: &Path) -> Vec<OsString> {
+    if template.is_empty() {
+        return vec![input.as_os_str().to_os_string()];
+    }
+    let mut args = Vec::with_capacity(template.len() + 1);
+    let mut replaced = false;
+    for argument in template {
+        if argument == "@@" {
+            args.push(input.as_os_str().to_os_string());
+            replaced = true;
+        } else {
+            args.push(argument.clone());
+        }
+    }
+    if !replaced {
+        args.push(input.as_os_str().to_os_string());
+    }
+    args
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -381,6 +406,7 @@ pub fn run_campaign(options: &AflOptions) -> Result<CampaignRun, FuzzError> {
         stopped_by_signal = true;
     }
     terminate_children(&mut children);
+    terminate_stragglers(options);
 
     let instance_stats = collect_stats(&options.findings)?;
     if instance_stats.is_empty() && !stopped_by_signal {
@@ -440,7 +466,7 @@ pub fn replay_input(
         Command::new(&replay.target)
     };
     command
-        .arg(input_path)
+        .args(replay_arguments(&replay.target_args, input_path))
         .envs(replay.env.iter().map(|(key, value)| (key, value)))
         .stdout(Stdio::null())
         .stderr(Stdio::from(stderr));
@@ -487,6 +513,7 @@ fn spawn_instances(options: &AflOptions) -> Result<Vec<(InstanceRole, Child)>, F
             }
         };
         let mut command = Command::new("afl-fuzz");
+        command.process_group(0);
         command.args(&args).envs(
             crate::with_afl_env(&options.env)
                 .iter()
@@ -533,9 +560,7 @@ fn configure_stdio(
 
 fn terminate_children(children: &mut [(InstanceRole, Child)]) {
     for (_, child) in children.iter_mut() {
-        if let Ok(None) = child.try_wait() {
-            send_sigterm(child.id());
-        }
+        signal_process_group(child.id(), "TERM");
     }
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
@@ -551,11 +576,53 @@ fn terminate_children(children: &mut [(InstanceRole, Child)]) {
         thread::sleep(Duration::from_millis(50));
     }
     for (_, child) in children.iter_mut() {
+        signal_process_group(child.id(), "KILL");
         if let Ok(None) = child.try_wait() {
             let _ = child.kill();
         }
         let _ = child.wait();
     }
+}
+
+fn terminate_stragglers(options: &AflOptions) {
+    let mut needles: Vec<String> = vec![options.target.to_string_lossy().into_owned()];
+    if let Some(cmplog) = &options.cmplog {
+        needles.push(cmplog.to_string_lossy().into_owned());
+    }
+    let own_pid = std::process::id();
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(|value| value.parse::<u32>().ok()) else {
+            continue;
+        };
+        if pid == own_pid {
+            continue;
+        }
+        let Ok(bytes) = fs::read(entry.path().join("cmdline")) else {
+            continue;
+        };
+        let Some(executable) = bytes
+            .split(|byte| *byte == 0)
+            .next()
+            .and_then(|part| std::str::from_utf8(part).ok())
+        else {
+            continue;
+        };
+        if needles.iter().any(|needle| needle == executable) {
+            let _ = Command::new("kill")
+                .arg("-KILL")
+                .arg(pid.to_string())
+                .status();
+        }
+    }
+}
+
+fn signal_process_group(pgid: u32, signal: &str) {
+    let script = format!("kill -{signal} -{pgid} 2>/dev/null || true");
+    let _ = Command::new("sh").args(["-c", &script]).status();
 }
 
 fn send_sigterm(pid: u32) {
@@ -874,5 +941,24 @@ int main(void) {
         let (report, truncated) = read_report(&path, 4).unwrap();
         assert!(truncated);
         assert_eq!(report, "0123");
+    }
+
+    #[test]
+    fn replay_arguments_expand_target_args() {
+        let input = Path::new("/tmp/poc");
+        assert_eq!(
+            replay_arguments(&[], input),
+            vec![OsString::from("/tmp/poc")]
+        );
+        let template = vec![OsString::from("--input"), OsString::from("@@")];
+        assert_eq!(
+            replay_arguments(&template, input),
+            vec![OsString::from("--input"), OsString::from("/tmp/poc")]
+        );
+        let plain = vec![OsString::from("--quiet")];
+        assert_eq!(
+            replay_arguments(&plain, input),
+            vec![OsString::from("--quiet"), OsString::from("/tmp/poc")]
+        );
     }
 }

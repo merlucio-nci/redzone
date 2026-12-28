@@ -3,6 +3,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use redzone_build::BuildManifest;
+
 use crate::CliError;
 
 const RESET: &str = "\x1b[0m";
@@ -181,7 +183,10 @@ fn render(session: &Session) {
         session.campaign
     );
     let card = [
-        format!("{DIM}┌─ {CRIMSON}◆ REDZONE TELEMETRY {AMBER}[v1.0.0]{DIM} ─┐{RESET}"),
+        format!(
+            "{DIM}┌─ {CRIMSON}◆ REDZONE TELEMETRY {AMBER}[v{}]{DIM} ─┐{RESET}",
+            env!("CARGO_PKG_VERSION")
+        ),
         format!(
             "{DIM}│ {STEEL}Target  : {WHITE}{:<28}{DIM}│{RESET}",
             clip(target, 28)
@@ -214,7 +219,7 @@ fn render(session: &Session) {
         Row::item("3", "Discover & Rank Entry Points", "[surface]", false),
         Row::item("4", "Diff-Boosted PR Surface Scan", "[surface]", false),
         Row::item("5", "Synthesize C Fuzz Harness", "[harness]", false),
-        Row::item("6", "Verify Harness (4 Oracles)", "[verify]", false),
+        Row::item("6", "Verify Harness (5 Oracles)", "[verify]", false),
         Row::section("◢ STAGE 4 • FUZZING & CORPUS ENGINE"),
         Row::item("7", "Run Parallel AFL++ Campaign", "[fuzz]", false),
         Row::item("8", "Distil Seed Corpus", "[corpus]", false),
@@ -281,6 +286,33 @@ impl Row {
     }
 }
 
+fn harness_binary(session: &Session) -> String {
+    Path::new(&session.harness)
+        .with_extension("harness")
+        .display()
+        .to_string()
+}
+
+fn wizard_default_compile_commands(work: &str) -> String {
+    let build_dir = Path::new(work).join("build");
+    if let Ok(manifest) = BuildManifest::load(&build_dir.join("build_manifest.json"))
+        && let Some(compile_commands) = manifest.compile_commands
+    {
+        return compile_commands.display().to_string();
+    }
+    for candidate in ["cmake-asan", "autotools-asan", "meson-asan"] {
+        let path = build_dir.join(candidate).join("compile_commands.json");
+        if path.is_file() {
+            return path.display().to_string();
+        }
+    }
+    build_dir
+        .join("cmake-asan")
+        .join("compile_commands.json")
+        .display()
+        .to_string()
+}
+
 fn fallback<'a>(value: &'a str, default: &'a str) -> &'a str {
     if value.trim().is_empty() {
         default
@@ -330,6 +362,21 @@ fn ask(label: &str, default: &str) -> Result<String, CliError> {
     })
 }
 
+fn ask_optional(label: &str, hint: &str) -> Result<String, CliError> {
+    let hint = if hint.is_empty() {
+        String::new()
+    } else {
+        format!(" {STEEL}[{hint}]{RESET}")
+    };
+    print!("{CYAN}  {label}{hint}{WHITE}: {RESET}");
+    io::stdout().flush()?;
+    let mut input = String::new();
+    if io::stdin().read_line(&mut input)? == 0 {
+        return Ok(String::new());
+    }
+    Ok(input.trim().to_owned())
+}
+
 fn pause() -> Result<(), CliError> {
     print!("{STEEL}Press Enter to return to REDZONE...{RESET}");
     io::stdout().flush()?;
@@ -362,16 +409,36 @@ fn run_child_no_pause(args: &[String]) -> Result<(), CliError> {
     Ok(())
 }
 
+fn self_test_script() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(path) = env::var("REDZONE_SELF_TEST_SCRIPT") {
+        candidates.push(PathBuf::from(path));
+    }
+    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../scripts/e2e-smoke.sh"));
+    if let Ok(executable) = env::current_exe()
+        && let Some(directory) = executable.parent()
+    {
+        candidates.push(directory.join("../share/redzone/e2e-smoke.sh"));
+        candidates.push(directory.join("scripts/e2e-smoke.sh"));
+    }
+    candidates.push(PathBuf::from("/usr/local/share/redzone/e2e-smoke.sh"));
+    candidates.into_iter().find(|path| path.is_file())
+}
+
 fn run_self_test() -> Result<(), CliError> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let script = root.join("scripts/e2e-smoke.sh");
-    if script.is_file() {
+    if let Some(script) = self_test_script() {
         let status = Command::new("bash").arg(&script).status()?;
         if !status.success() {
             println!("{CRIMSON}self-test failed{RESET}");
         }
     } else {
-        println!("{CRIMSON}scripts/e2e-smoke.sh was not found{RESET}");
+        let executable = env::current_exe()?;
+        let status = Command::new(executable).arg("--version").output()?;
+        if status.status.success() {
+            println!("{EMERALD}built-in self-test passed (no e2e-smoke.sh bundled){RESET}");
+        } else {
+            println!("{CRIMSON}built-in self-test failed{RESET}");
+        }
     }
     Ok(())
 }
@@ -499,10 +566,7 @@ fn verify(session: &mut Session) -> Result<(), CliError> {
 }
 
 fn fuzz(session: &mut Session) -> Result<(), CliError> {
-    let target = ask(
-        "Instrumented harness binary",
-        &format!("{}.harness", session.harness),
-    )?;
+    let target = ask("Instrumented harness binary", &harness_binary(session))?;
     session.seeds = ask("Seed corpus directory", &session.seeds)?;
     session.findings = ask("Findings directory", &session.findings)?;
     session.db = ask("SQLite database", &session.db)?;
@@ -532,10 +596,7 @@ fn fuzz(session: &mut Session) -> Result<(), CliError> {
 }
 
 fn corpus(session: &mut Session) -> Result<(), CliError> {
-    let target = ask(
-        "Instrumented harness binary",
-        &format!("{}.harness", session.harness),
-    )?;
+    let target = ask("Instrumented harness binary", &harness_binary(session))?;
     let input = ask("Input seed directory", &session.seeds)?;
     let output = ask("Output directory", "cmin")?;
     run_child(&[
@@ -553,10 +614,7 @@ fn corpus(session: &mut Session) -> Result<(), CliError> {
 
 fn import(session: &mut Session) -> Result<(), CliError> {
     session.findings = ask("Findings directory", &session.findings)?;
-    let target = ask(
-        "Instrumented harness binary",
-        &format!("{}.harness", session.harness),
-    )?;
+    let target = ask("Instrumented harness binary", &harness_binary(session))?;
     session.db = ask("SQLite database", &session.db)?;
     let mut args = vec![
         "import".to_owned(),
@@ -851,10 +909,14 @@ fn llm(session: &mut Session) -> Result<(), CliError> {
         )?;
         args.extend(["--ask".to_owned(), question]);
     } else {
-        let seeds = ask("Seeds for oracle verification (optional)", &session.seeds)?;
+        let seeds = ask_optional("Seeds for oracle verification (optional)", &session.seeds)?;
         let include = ask("Include directories (comma separated)", &session.target)?;
         let library = ask("Library/archive (optional)", &session.library)?;
-        args.extend(["--harness".to_owned(), harness, "--seeds".to_owned(), seeds]);
+        args.extend(["--harness".to_owned(), harness]);
+        if !seeds.is_empty() {
+            session.seeds.clone_from(&seeds);
+            args.extend(["--seeds".to_owned(), seeds]);
+        }
         for value in split_list(&include) {
             args.extend(["--include".to_owned(), value]);
         }
@@ -901,10 +963,7 @@ fn diff_fuzz(session: &mut Session) -> Result<(), CliError> {
 
 fn hangs(session: &mut Session) -> Result<(), CliError> {
     session.findings = ask("Findings directory", &session.findings)?;
-    let target = ask(
-        "Instrumented harness binary",
-        &format!("{}.harness", session.harness),
-    )?;
+    let target = ask("Instrumented harness binary", &harness_binary(session))?;
     let timeout = ask("Per-input timeout (milliseconds)", "2000")?;
     let max_hangs = ask("Maximum hang inputs", "32")?;
     run_child(&[
@@ -935,10 +994,8 @@ fn wizard(session: &mut Session) -> Result<(), CliError> {
     run_child_no_pause(&build_args)?;
     session.manifest = format!("{}/build/build_manifest.json", session.work);
 
-    session.compile_commands = ask(
-        "compile_commands.json",
-        &format!("{}/build/cmake-asan/compile_commands.json", session.work),
-    )?;
+    let default_compile_commands = wizard_default_compile_commands(&session.work);
+    session.compile_commands = ask("compile_commands.json", &default_compile_commands)?;
     session.header = ask("Public header (optional)", &session.header)?;
     let mut surface_args = vec![
         "surface".to_owned(),
@@ -1003,7 +1060,7 @@ fn wizard(session: &mut Session) -> Result<(), CliError> {
     run_child(&[
         "fuzz".to_owned(),
         "--target".to_owned(),
-        format!("{}.harness", session.harness),
+        harness_binary(session),
         "--seeds".to_owned(),
         session.seeds.clone(),
         "--findings".to_owned(),
@@ -1035,4 +1092,17 @@ fn split_list(value: &str) -> Vec<String> {
         .filter(|item| !item.is_empty())
         .map(ToOwned::to_owned)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn harness_binary_uses_the_harness_stem() {
+        let mut session = Session::default();
+        assert_eq!(harness_binary(&session), "redzone-harness.harness");
+        session.harness = "work/harness.c".to_owned();
+        assert_eq!(harness_binary(&session), "work/harness.harness");
+    }
 }

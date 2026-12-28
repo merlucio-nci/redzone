@@ -66,3 +66,16 @@ jobs:
 
       - name: Runtime tools
         run: docker run --rm --entrypoint sh redzone -c "command -v afl-fuzz afl-clang-lto gdb autopoint setarch nm"
+
+      - name: End-to-end smoke test in container
+        run: |
+          mkdir -p "$RUNNER_TEMP/e2e-work"
+          chmod 777 "$RUNNER_TEMP/e2e-work"
+          docker run --rm \
+            -v "$PWD/scripts/e2e-smoke.sh:/tmp/e2e.sh:ro" \
+            -v "$RUNNER_TEMP/e2e-work:/work" \
+            -w /work \
+            -e REDZONE_BIN=/usr/local/bin/redzone \
+            -e TMPDIR=/work/tmp \
+            --entrypoint /bin/sh \
+            redzone -c 'mkdir -p /work/tmp && exec /bin/sh /tmp/e2e.sh'

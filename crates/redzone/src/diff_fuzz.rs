@@ -93,6 +93,11 @@ struct VerifiedTarget {
 
 #[allow(clippy::too_many_lines)]
 pub fn diff_fuzz(args: &DiffFuzzArgs) -> Result<(), CliError> {
+    if args.max_targets == 0 {
+        return Err(pipeline_invalid(
+            "--max-targets must be at least 1".to_owned(),
+        ));
+    }
     fs::create_dir_all(&args.work)?;
     let source_work = args.work.join("source");
     let ingested = ingest(&IngestOptions {
@@ -142,7 +147,7 @@ pub fn diff_fuzz(args: &DiffFuzzArgs) -> Result<(), CliError> {
         .iter()
         .filter(|entry| {
             entry.public
-                && entry.refusal.is_none()
+                && (args.llm || entry.refusal.is_none())
                 && (entry.git_diff_boost
                     || entry
                         .reasons
@@ -168,15 +173,6 @@ pub fn diff_fuzz(args: &DiffFuzzArgs) -> Result<(), CliError> {
         harness_options
             .include_dirs
             .clone_from(&manifest.include_dirs);
-        let harness = match synthesize(entry, &harness_options) {
-            Ok(harness) => harness,
-            Err(error) => {
-                eprintln!("diff-fuzz: skip `{}`: {error}", entry.name);
-                continue;
-            }
-        };
-        let source_path = harness_dir.join(format!("{name}.c"));
-        fs::write(&source_path, &harness.source)?;
         let mut compile = HarnessCompileOptions::new(harness_dir.join(format!("{name}.harness")));
         compile.include_dirs.clone_from(&manifest.include_dirs);
         compile.libraries = manifest
@@ -230,6 +226,15 @@ pub fn diff_fuzz(args: &DiffFuzzArgs) -> Result<(), CliError> {
             }
             continue;
         }
+        let harness = match synthesize(entry, &harness_options) {
+            Ok(harness) => harness,
+            Err(error) => {
+                eprintln!("diff-fuzz: skip `{}`: {error}", entry.name);
+                continue;
+            }
+        };
+        let source_path = harness_dir.join(format!("{name}.c"));
+        fs::write(&source_path, &harness.source)?;
         match verify_source(&source_path, &compile, &oracle) {
             Ok(verification) if verification.passed => {
                 println!(

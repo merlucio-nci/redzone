@@ -650,15 +650,48 @@ fn validate_cleanup_identifier(cleanup: &str) -> Result<(), HarnessError> {
     }
 }
 
+fn is_jmpbuf_identifier_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+fn is_valid_jmpbuf_expression(expression: &str) -> bool {
+    if expression.is_empty() {
+        return false;
+    }
+    let bytes = expression.as_bytes();
+    let mut index = 0_usize;
+    loop {
+        let start = index;
+        while index < bytes.len() && is_jmpbuf_identifier_byte(bytes[index]) {
+            index += 1;
+        }
+        if index == start {
+            return false;
+        }
+        let first = bytes[start];
+        if !(first.is_ascii_alphabetic() || first == b'_') {
+            return false;
+        }
+        if index == bytes.len() {
+            return true;
+        }
+        if bytes[index] == b'-' && index + 1 < bytes.len() && bytes[index + 1] == b'>' {
+            index += 2;
+            continue;
+        }
+        if bytes[index] == b'.' {
+            index += 1;
+            continue;
+        }
+        return false;
+    }
+}
+
 fn validate_jmpbuf_expression(expression: &str) -> Result<(), HarnessError> {
-    if expression.trim().is_empty()
-        || expression
-            .chars()
-            .any(|character| matches!(character, '\r' | '\n' | ';') || character.is_control())
-    {
+    if !is_valid_jmpbuf_expression(expression) {
         return Err(HarnessError::Unsupported {
-            detail: "--jmpbuf must not be empty or contain CR, LF, semicolons, or control \
-                     characters"
+            detail: "--jmpbuf must be a C identifier or a member chain such as \
+                     redzone_ctx->jmpbuf (letters, digits, underscores, `->` and `.` only)"
                 .to_owned(),
         });
     }
@@ -707,13 +740,22 @@ mod tests {
 
     #[test]
     fn jmpbuf_expression_rejects_control_injection() {
-        assert!(validate_jmpbuf_expression("redzone_ctx->jmpbuf").is_ok());
+        for value in ["redzone_ctx->jmpbuf", "ctx.jmp", "jb"] {
+            assert!(
+                validate_jmpbuf_expression(value).is_ok(),
+                "expected acceptance for {value:?}"
+            );
+        }
         for value in [
             "",
             "ctx->jmp;\nshell",
             "ctx->jmp\r",
             "ctx->jmp;id",
             "ctx->jmp\0",
+            "puts(\"INJ\"), redzone_ctx->jmpbuf",
+            "redzone_ctx->jmpbuf, other",
+            "setjmp(redzone_ctx->jmpbuf)",
+            "redzone_ctx->jmpbuf + 1",
         ] {
             assert!(
                 validate_jmpbuf_expression(value).is_err(),

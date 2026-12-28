@@ -34,7 +34,9 @@ REDZONE is a 14-crate Rust workspace. The binary is `redzone`; the crates are de
 - No synthesized or LLM-proposed harness is accepted without all five runtime oracles.
 - Benchmark canaries (`magma_log`, `__magma_*`) force non-disclosable advisories.
 - Loopback-only defaults; remote LLM access requires explicit `--allow-remote`.
-- Parallelism is bounded: influence probes and build jobs use `min(available_parallelism, 4)`; AFL instance count is operator-controlled.
+- Parallelism is bounded: influence probes and build jobs use `min(available_parallelism, 4)`; `redzone fuzz` caps `--instances` to available memory (`min(/proc/meminfo MemAvailable, cgroup headroom)`, reserving 256 MiB plus 128 MiB per instance) and warns when the cap applies.
+- `P1-CompatLimit` boundaries: C++ class methods (`CXXMethod`) and overloads are not modeled and C++ harness linkage is not synthesized; plain Make has no `compile_commands.json`; non-autoconf `./configure` scripts are rejected cleanly; non-ASAN native SIGSEGV binaries are not ingested.
+- Read-only store opens never run schema writes once `PRAGMA user_version >= 1` and both tables exist, so concurrent writers cannot block `crashes`/`serve` snapshots.
 - `clang` is a `!Send`/`!Sync` singleton wrapped in a process-wide mutex; extraction is single-pass, not multi-threaded `Clang::new()`.
 
 ## Sanitizer and triage model

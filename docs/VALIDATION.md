@@ -56,3 +56,10 @@ Magma canaries (`magma_log`, `__magma_*`) were tested as a negative control. Fin
 - `NOT DISCLOSABLE`: a benchmark canary was detected; do not file the finding.
 
 No libxml2, libtiff or Fuzzing101 vulnerability is claimed by these notes.
+
+## Compatibility limits (`P1-CompatLimit`)
+
+- C++: builds run with `afl-clang-lto++`, but surface extraction does not model `CXXMethod` entries, collapses overloads by unqualified name and deterministic harness synthesis does not emit `extern "C"` or link `-lstdc++`; use an `extern "C"` wrapper or a hand-written/LLM-proposed harness.
+- Plain Make: builds succeed without `compile_commands.json` (`trusted=false`, ranking stays informational).
+- Non-autoconf `./configure`: rejected cleanly with the configure log.
+- Native non-ASAN binaries: `import`/`minimize` require an ASAN/UBSan report; plain SIGSEGV without a sanitizer banner is not ingested.

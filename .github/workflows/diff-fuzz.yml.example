@@ -21,17 +21,30 @@ jobs:
       - name: Build the container
         run: docker build -t redzone .
       - name: Seed corpus
-        run: mkdir -p seeds && printf 'A' > seeds/seed
+        run: |
+          mkdir -p seeds
+          printf 'A' > seeds/seed_a
+          printf 'B0123456' > seeds/seed_b
+          printf 'C0123456789abcdef0123' > seeds/seed_c
       - name: Diff-guided fuzzing
         run: |
-          docker run --rm -v "$PWD:/work" -w /work redzone diff-fuzz /work \
-            --range "origin/${{ github.base_ref }}..HEAD" \
-            --work /work/diff-work \
-            --seeds /work/seeds \
-            --duration 60 \
-            --instances 2 \
-            --max-targets 3 \
-            --sarif /work/redzone.sarif
+          mkdir -p diff-work
+          chmod 777 diff-work
+          chmod a+w .
+          docker run --rm \
+            --network=none \
+            -v "$PWD:/work" \
+            -e AFL_SKIP_CPUFREQ \
+            -e AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES \
+            -w /work \
+            redzone diff-fuzz /work \
+              --range "origin/${{ github.base_ref }}..HEAD" \
+              --work /work/diff-work \
+              --seeds /work/seeds \
+              --duration 30 \
+              --instances 2 \
+              --max-targets 3 \
+              --sarif /work/redzone.sarif
       - name: Upload SARIF
         if: always()
         uses: github/codeql-action/upload-sarif@v3

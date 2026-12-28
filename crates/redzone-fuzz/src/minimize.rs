@@ -148,15 +148,15 @@ pub fn minimize_and_verify(
 
     let outcome = minimize_input(options)?;
     let minimized = replay_input(&options.output, replay)?;
-    let minimized_hash =
-        minimized
-            .stack_hash
-            .clone()
-            .ok_or_else(|| FuzzError::StackHashMissing {
-                path: options.output.clone(),
-            })?;
+    let Some(minimized_hash) = minimized.stack_hash.clone() else {
+        let _ = fs::remove_file(&options.output);
+        return Err(FuzzError::StackHashMissing {
+            path: options.output.clone(),
+        });
+    };
 
     if original_hash != minimized_hash {
+        let _ = fs::remove_file(&options.output);
         return Err(FuzzError::StackHashChanged {
             original: Some(original_hash),
             minimized: Some(minimized_hash),
@@ -404,5 +404,56 @@ int main(int argc, char **argv) {
         options.output = PathBuf::from("/nonexistent/redzone-minimized");
         let error = minimize_input(&options).unwrap_err();
         assert!(matches!(error, FuzzError::InvalidOptions { .. }));
+    }
+
+    #[test]
+    fn stack_hash_change_removes_the_unverified_output() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let workspace = tempfile::tempdir().unwrap();
+        let tool = workspace.path().join("fake-tmin");
+        fs::write(
+            &tool,
+            "#!/bin/sh\nset -eu\noutput=\nwhile [ \"$#\" -gt 0 ]; do\n  case \"$1\" in\n    -o) output=$2; shift 2 ;;\n    *) shift ;;\n  esac\ndone\nprintf 'B' > \"$output\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        let target = workspace.path().join("target");
+        fs::write(
+            &target,
+            "#!/bin/sh\nc=$(head -c 1 \"$1\")\nif [ \"$c\" = \"A\" ]; then loc=\"/src/a.c:7:1\"; else loc=\"/src/b.c:9:1\"; fi\nprintf '==1==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x10\\nWRITE of size 1 at 0x10 thread T0\\n    #0 0x20 in crash %s\\n    #1 0x30 in main /src/a.c:20:1\\n' \"$loc\" >&2\nexit 1\n",
+        )
+        .unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+        let input = workspace.path().join("input");
+        fs::write(&input, b"A").unwrap();
+        let output = workspace.path().join("min.out");
+        let options = TminOptions {
+            tool,
+            target,
+            input,
+            output: output.clone(),
+            target_args: Vec::new(),
+            env: Vec::new(),
+        };
+        let mut result = None;
+        for attempt in 0..5 {
+            match minimize_and_verify(&options, &ReplayOptions::new(&options.target)) {
+                Err(error) => {
+                    result = Some(error);
+                    break;
+                }
+                Ok(_) if attempt < 4 => {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                Ok(_) => panic!("expected stack hash change"),
+            }
+        }
+        let error = result.expect("expected an error");
+        assert!(
+            matches!(error, FuzzError::StackHashChanged { .. }),
+            "{error}"
+        );
+        assert!(!output.exists(), "unverified output must be removed");
     }
 }

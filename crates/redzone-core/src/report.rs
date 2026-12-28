@@ -348,12 +348,12 @@ impl SanitizerReport {
 }
 
 fn detect_kind(raw: &str) -> SanitizerKind {
-    if raw.contains("UndefinedBehaviorSanitizer") || raw.contains("runtime error:") {
+    if raw.contains("AddressSanitizer") {
+        SanitizerKind::Address
+    } else if raw.contains("UndefinedBehaviorSanitizer") || raw.contains("runtime error:") {
         SanitizerKind::Undefined
     } else if raw.contains("LeakSanitizer") {
         SanitizerKind::Leak
-    } else if raw.contains("AddressSanitizer") {
-        SanitizerKind::Address
     } else {
         SanitizerKind::Unknown
     }
@@ -789,5 +789,22 @@ READ of size 4 at 0x10 thread T0
         let report = SanitizerReport::parse(raw);
         assert_eq!(report.fault_shadow_byte, Some(0xfd));
         assert_eq!(report.fault_shadow(), Some(ShadowByte::FreedHeap));
+    }
+
+    #[test]
+    fn composite_runtime_error_before_asan_stays_address_sanitizer() {
+        let raw = "\
+runtime error: synthetic warning
+==1==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x10
+WRITE of size 4 at 0x10 thread T0
+    #0 0x20 in crash_composite /src/a.c:7:5
+    #1 0x30 in main /src/a.c:20:1
+";
+        let report = SanitizerReport::parse(raw);
+        assert_eq!(report.kind, SanitizerKind::Address);
+        assert_eq!(
+            report.class,
+            BugClass::HeapBufferOverflow(AccessKind::Write)
+        );
     }
 }

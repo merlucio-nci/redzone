@@ -280,6 +280,7 @@ enum Command {
         control_target: Option<PathBuf>,
         #[arg(
             long = "target-arg",
+            allow_hyphen_values = true,
             help = "Target argument template; @@ is replaced with the input path"
         )]
         target_args: Vec<String>,
@@ -617,6 +618,8 @@ fn run_build(
     no_auto_dict: bool,
 ) -> Result<(), CliError> {
     let source_spec = SourceSpec::from_input(source);
+    std::fs::create_dir_all(work)?;
+    let work = std::fs::canonicalize(work)?;
     let options = IngestOptions {
         source: source_spec,
         work_dir: work.join("source"),
@@ -1143,7 +1146,24 @@ fn run_verify(
     for (seed, edges) in &verification.coverage {
         println!("  coverage {seed}: {edges}");
     }
-    Ok(())
+    if verification.passed {
+        Ok(())
+    } else {
+        let failed: Vec<&str> = verification
+            .oracles
+            .iter()
+            .filter(|oracle| !oracle.passed)
+            .map(|oracle| oracle.name.as_str())
+            .collect();
+        Err(CliError::Harness {
+            source: HarnessError::Unsupported {
+                detail: format!(
+                    "harness verification failed: oracle(s) failed: {}",
+                    failed.join(", ")
+                ),
+            },
+        })
+    }
 }
 
 fn run_rank_eval(
@@ -1200,17 +1220,32 @@ fn start_refresh(
     let thread_shared = Arc::clone(&shared);
     let thread_stop = Arc::clone(&stop);
     thread::spawn(move || {
+        let mut warned = false;
         while !thread_stop.load(Ordering::SeqCst) {
             thread::sleep(Duration::from_secs(1));
             if thread_stop.load(Ordering::SeqCst) {
                 break;
             }
             let Ok(store) = Store::open(&db) else {
+                if !warned {
+                    eprintln!(
+                        "warning: dashboard refresh could not open database `{}`",
+                        db.display()
+                    );
+                    warned = true;
+                }
                 continue;
             };
             let Ok(snapshot) = Snapshot::read(&store, campaign, &findings) else {
+                if !warned {
+                    eprintln!(
+                        "warning: dashboard refresh could not read snapshot for campaign {campaign}"
+                    );
+                    warned = true;
+                }
                 continue;
             };
+            warned = false;
             if let Ok(mut guard) = thread_shared.write() {
                 *guard = snapshot;
             }

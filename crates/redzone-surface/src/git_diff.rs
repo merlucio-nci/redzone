@@ -23,6 +23,8 @@ impl GitDiff {
             });
         }
         let output = Command::new("git")
+            .arg("-c")
+            .arg("safe.directory=*")
             .arg("-C")
             .arg(root)
             .args(["diff", "-U0", "--no-color", range, "--"])

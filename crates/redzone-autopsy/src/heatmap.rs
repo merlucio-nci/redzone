@@ -112,6 +112,16 @@ pub fn build_influence_map_with_jobs(
     max_probes: usize,
     jobs: usize,
 ) -> Result<InfluenceMap, AutopsyError> {
+    build_influence_map_with_args(target, input, max_probes, jobs, &[])
+}
+
+pub fn build_influence_map_with_args(
+    target: &std::path::Path,
+    input: &[u8],
+    max_probes: usize,
+    jobs: usize,
+    target_args: &[String],
+) -> Result<InfluenceMap, AutopsyError> {
     let mut notes = Vec::new();
     if input.is_empty() {
         notes.push("empty input; influence map skipped".to_owned());
@@ -128,6 +138,7 @@ pub fn build_influence_map_with_jobs(
     let indices = sample_indices(input.len(), max_probes);
     let mut options = ReplayOptions::new(target);
     options.timeout = Duration::from_secs(2);
+    options.target_args = target_args.iter().map(std::ffi::OsString::from).collect();
     if setarch_available() {
         options.command_prefix = vec!["setarch".to_owned(), "-R".to_owned()];
         notes.push("ASLR disabled with setarch -R for stable fault addresses".to_owned());

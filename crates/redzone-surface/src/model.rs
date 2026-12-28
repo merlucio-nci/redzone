@@ -253,6 +253,8 @@ pub enum SurfaceNoticeCode {
     NoSourceFiles,
 
     NoEntryPoints,
+
+    TranslationUnitLimit,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

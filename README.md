@@ -187,7 +187,7 @@ redzone serve --db "$WORK/redzone.db" --campaign 1 --findings "$WORK/findings" -
 
 ### Optional local LLM synthesis loop
 
-For complex callback or handle APIs where deterministic synthesis refuses, add `--llm` and `--seeds` to `redzone harness`. REDZONE always tries deterministic synthesis first; if it falls back to the LLM, every proposed C file is checked by a static pre-compile safety gate (blocking `main()`, process execution, sockets, filesystem mutation, `dlopen` and inline assembly) and must pass all five runtime oracles:
+For complex callback or handle APIs where deterministic synthesis refuses, add `--llm` and `--seeds` to `redzone harness`. REDZONE always tries deterministic synthesis first; if it falls back to the LLM, every proposed C file is checked by a static pre-compile safety gate (blocking `main()`, process execution such as `system`/`exec*`/`syscall`, sockets, filesystem mutation such as `fopen`/`open`/`rename`/`unlink`, dynamic loading such as `dlopen`/`dlsym`, inline assembly, token pasting `##`, and comment or line-continuation obfuscation) and must pass all five runtime oracles:
 
 ```sh
 redzone llm --check
@@ -226,14 +226,14 @@ See [.github/workflows/diff-fuzz.yml.example](.github/workflows/diff-fuzz.yml.ex
 | `redzone surface <SRC> --manifest <JSON>` | Extract public entry points with `libclang`, rank by call-graph transitive complexity, sink reachability, usage mining and optional `--git-diff`. |
 | `redzone harness <SRC> --manifest <JSON> --entry <FN>` | Synthesize a libFuzzer-compatible C harness; `--llm` enables the deterministic-first iterative repair loop. |
 | `redzone verify <HARNESS> --seeds <DIR> --manifest <JSON>` | Compile the harness against manifest archives and run all five mandatory runtime oracles. |
-| `redzone fuzz --target <BIN> --seeds <DIR> --findings <DIR> --db <DB>` | Run a bounded parallel AFL++ campaign and persist harvested crashes into SQLite. |
-| `redzone corpus` / `import` / `minimize` | Distil seeds with `afl-cmin`, harvest crashes from an interrupted campaign and minimize one reproducer per keyed bug group. |
+| `redzone fuzz --target <BIN> --seeds <DIR> --findings <DIR> --db <DB>` | Run a bounded parallel AFL++ campaign (auto-resuming existing `findings/` with `fuzzer_stats`, accepting hyphen-prefixed `--target-arg` values) and persist harvested crashes into SQLite. |
+| `redzone corpus` / `import` / `minimize` | Distil seeds with `afl-cmin`, harvest crashes from an interrupted campaign and minimize one verified reproducer per keyed bug group. |
 | `redzone hangs --findings <DIR> --target <BIN>` | Bucket timeout/hang inputs by top blocking GDB frame without writing non-crashes into the crash DB. |
 | `redzone crashes` / `coverage` / `tui` / `serve` | Inspect keyed/unkeyed crashes, edge coverage curves, the terminal dashboard or the loopback-only HTTP console. |
-| `redzone advisory` / `report` / `bundle` | Draft OpenSSF-style advisories, render Markdown/OSV/SARIF 2.1.0 and build self-contained reproduction bundles. |
+| `redzone advisory` / `report` / `bundle` | Draft OpenSSF-style advisories (optional `--contact`), render Markdown/OSV (`--format osv`/`json`)/SARIF 2.1.0 and build self-contained reproduction bundles. |
 | `redzone dossier --db <DB> --campaign <ID>` | Build Autopsy 2.0 dossiers: ELF hardening, heap geometry, influence heatmap, DeBruijn control, optional `--lab-unpoison` and call-graph reachability. |
 | `redzone diff-fuzz <REPO> --range <A..B>` | Compose build, diff-scoped ranking, synthesis, verification, fuzzing, minimization and SARIF export for a Git range. |
-| `redzone llm` | Check connectivity or query a local Ollama or OpenAI-compatible streaming endpoint. |
+| `redzone llm` | Check connectivity (`--check`) or query a local Ollama or OpenAI-compatible streaming endpoint. |
 | `redzone bench` / `rank-eval` | Run Mann-Whitney U + A12 statistical campaign comparisons and top-K surface ranking evaluations. |
 
 Run `redzone <subcommand> --help` for the complete flag list of any command.
@@ -245,6 +245,7 @@ Run `redzone <subcommand> --help` for the complete flag list of any command.
 | Signal / condition | Meaning | Recommended action |
 | --- | --- | --- |
 | `verify passed=true` | The harness compiled and cleared execution, stderr, inter-seed divergence, novelty and stability. | Proceed to `redzone fuzz`. |
+| `verify passed=false` | At least one of the five mandatory oracles failed; the command prints every oracle verdict and exits non-zero. | Fix or regenerate the harness before fuzzing. |
 | `crashes=0` | The fuzzing campaign ran cleanly and observed no crashes within the time budget. | Normal outcome on hardened targets; do not treat as proof of bug absence. |
 | `CallbackSignatureUnsupported` | The entry point requires function-pointer callbacks or custom I/O streams that deterministic synthesis refuses to guess. | Write a reviewed memory-backed harness or invoke `redzone harness --llm --seeds <DIR>`. |
 | `not-exploitable` (`resource_exhaustion_oom`) | ASAN reported allocation exhaustion (DoS) rather than a memory-corruption primitive. | Track separately from memory corruption; verify memory limits if relevant to threat model. |
@@ -281,6 +282,7 @@ Key engineering invariants verified by automated tests:
 | `c-ares` 1.12.0 (`CVE-2016-5180` control) | 111.6M executions, 90-minute plateau | Reproduced `heap-buffer-overflow-write`; minimized trigger (`\.`, 2 bytes) crashes 1.12.0 and exits `0` on fixed 1.13.0. |
 | `libxml2` (upstream snapshot) | 232.6M executions, 18,339 edges | Automatic build, surface ranking, synthesis and five-oracle verification succeeded end to end; 0 crashes after plateau. |
 | `libtiff` (upstream snapshot) | 92.8M + 87.2M resumed executions | Callback entry (`TIFFClientOpen`) refused as designed; manually reviewed harness found 4 `not-exploitable` OOM/allocation-exhaustion groups only. |
+| `cJSON` (`v1.7.18` 4-hour soak) | 576.5M executions, 2 instances, 4 hours continuous | Zero crashes or hangs, 682 edges, 0 net file-descriptor growth (`fd_delta = 0`), 1,386 MiB peak RSS, 0 orphan processes. |
 | Fuzzing101 lab targets | Xpdf, libexpat, libtiff, libxml2, libsndfile | Pipeline exercised end to end in an isolated lab against known-vulnerable versions; no novel memory corruption claimed. |
 
 Full factual campaign notes and artifact details are documented in [docs/VALIDATION.md](docs/VALIDATION.md).
@@ -290,9 +292,15 @@ Full factual campaign notes and artifact details are documented in [docs/VALIDAT
 ## Limitations, security and non-goals
 
 - **Supported host**: Linux x86-64 for dynamic instrumentation, AFL++ and GDB autopsy.
-- **Supported build systems**: CMake, Autotools, Meson and plain Make. Firmware images and cross-architecture emulation are out of scope.
+- **Supported build systems**: CMake, Autotools (with `configure.ac`/`configure.in`, or a non-autoconf `./configure` script that is rejected cleanly with its log), Meson and plain Make. Firmware images and cross-architecture emulation are out of scope.
+- **Known compatibility boundaries**:
+  - *C++*: C++17 translation units build with `afl-clang-lto++`, but `redzone-surface` does not extract C++ class methods (`CXXMethod`), collapses overloads by unqualified name, and deterministic harness synthesis emits C without `extern "C"` or `-lstdc++`; provide an `extern "C"` wrapper or a hand-written harness (`redzone harness --llm` can propose one).
+  - *Plain Make*: builds succeed without `compile_commands.json`, so surface ranking runs with `trusted=false`.
+  - *Non-autoconf `./configure`*: rejected cleanly with the configure log instead of being parsed as Autotools.
+  - *Native non-ASAN binaries*: `import`/`minimize` require an ASAN/UBSan report; a plain native SIGSEGV without a sanitizer banner is not ingested.
+- **AFL++ instance memory cap**: `redzone fuzz` caps `--instances` to available memory (`min(/proc/meminfo MemAvailable, cgroup memory headroom)`, reserving 256 MiB plus 128 MiB per instance) and logs a warning when the cap applies.
 - **No fabricated metadata**: Affected version ranges, CVSS scores and external reachability remain `unknown` unless backed by operator evidence.
-- **Self-security hardening**: Git protocol/flag allowlists, `core.hooksPath=/dev/null`, dashboard CSP and loopback `Host` anti-DNS-rebinding checks, resolved-IP loopback verification for LLM endpoints, CRLF header rejection, pre-compile static C safety gate, GDB breakpoint path sanitization, SVG XML escaping and non-root container execution. See [SECURITY.md](SECURITY.md) for the full policy.
+- **Self-security hardening**: Git protocol/flag allowlists, `core.hooksPath=/dev/null` with `safe.directory=*` scoped to diff commands, dashboard CSP and loopback `Host` anti-DNS-rebinding checks, resolved-IP loopback verification for LLM endpoints, CRLF header rejection, pre-compile static C safety gate, GDB breakpoint path sanitization, SVG XML escaping and non-root container execution. See [SECURITY.md](SECURITY.md) for the full policy.
 - **Authorized testing only**: Use REDZONE exclusively on systems, source trees and binaries you own or have explicit written authorization to assess.
 
 ---

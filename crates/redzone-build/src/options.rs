@@ -84,7 +84,7 @@ impl BuildOptions {
     ) -> Self {
         let jobs = std::thread::available_parallelism()
             .map_or(1, std::num::NonZeroUsize::get)
-            .max(1);
+            .clamp(1, 4);
         Self {
             source_root: source_root.into(),
             work_dir: work_dir.into(),
@@ -97,5 +97,20 @@ impl BuildOptions {
             value_profile: false,
             auto_dict: true,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_jobs_are_capped_at_four() {
+        let options = BuildOptions::new(".", "work", BuildSystem::Make);
+        let expected = std::thread::available_parallelism()
+            .map_or(1, std::num::NonZeroUsize::get)
+            .clamp(1, 4);
+        assert_eq!(options.jobs, expected);
+        assert!(options.jobs <= 4);
     }
 }

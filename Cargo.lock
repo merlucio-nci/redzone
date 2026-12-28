@@ -1543,7 +1543,7 @@ dependencies = [
 
 [[package]]
 name = "redzone"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "clap",
  "redzone-autopsy",
@@ -1565,7 +1565,7 @@ dependencies = [
 
 [[package]]
 name = "redzone-autopsy"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "object",
  "redzone-core",
@@ -1579,7 +1579,7 @@ dependencies = [
 
 [[package]]
 name = "redzone-build"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "redzone-ingest",
  "serde",
@@ -1590,7 +1590,7 @@ dependencies = [
 
 [[package]]
 name = "redzone-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "rusqlite",
  "serde",
@@ -1601,7 +1601,7 @@ dependencies = [
 
 [[package]]
 name = "redzone-dashboard"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "axum",
  "redzone-monitor",
@@ -1613,7 +1613,7 @@ dependencies = [
 
 [[package]]
 name = "redzone-fuzz"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "redzone-core",
  "serde",
@@ -1625,7 +1625,7 @@ dependencies = [
 
 [[package]]
 name = "redzone-harness"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "redzone-llm",
  "redzone-surface",
@@ -1637,7 +1637,7 @@ dependencies = [
 
 [[package]]
 name = "redzone-ingest"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "tempfile",
  "thiserror 2.0.21",
@@ -1645,7 +1645,7 @@ dependencies = [
 
 [[package]]
 name = "redzone-llm"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "redzone-surface",
  "serde",
@@ -1656,7 +1656,7 @@ dependencies = [
 
 [[package]]
 name = "redzone-monitor"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "redzone-autopsy",
  "redzone-core",
@@ -1669,7 +1669,7 @@ dependencies = [
 
 [[package]]
 name = "redzone-report"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "chrono",
  "redzone-core",
@@ -1683,7 +1683,7 @@ dependencies = [
 
 [[package]]
 name = "redzone-surface"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "clang",
  "serde",
@@ -1695,7 +1695,7 @@ dependencies = [
 
 [[package]]
 name = "redzone-triage"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "libcasr",
  "redzone-core",
@@ -1704,7 +1704,7 @@ dependencies = [
 
 [[package]]
 name = "redzone-tui"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "ratatui",
  "redzone-monitor",

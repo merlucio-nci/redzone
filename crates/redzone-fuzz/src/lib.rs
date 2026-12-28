@@ -3,6 +3,12 @@ pub const DEFAULT_AFL_MAP_SIZE: &str = "4194304";
 
 #[must_use]
 pub(crate) fn with_afl_env(env: &[(String, String)]) -> Vec<(String, String)> {
+    if env
+        .iter()
+        .any(|(key, value)| key == "AFL_NO_FORKSRV" && value == "1")
+    {
+        return env.to_vec();
+    }
     if env.iter().any(|(key, _)| key == "AFL_MAP_SIZE")
         || std::env::var_os("AFL_MAP_SIZE").is_some()
     {
@@ -66,5 +72,15 @@ mod tests {
             1
         );
         assert_eq!(merged[0].1, "65536");
+    }
+
+    #[test]
+    fn no_forkserver_mode_does_not_force_map_size() {
+        let env = vec![("AFL_NO_FORKSRV".to_owned(), "1".to_owned())];
+        let merged = with_afl_env(&env);
+        assert!(
+            !merged.iter().any(|(key, _)| key == "AFL_MAP_SIZE"),
+            "AFL_MAP_SIZE must be omitted when AFL_NO_FORKSRV=1"
+        );
     }
 }

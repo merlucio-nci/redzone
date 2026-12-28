@@ -1,3 +1,4 @@
+use std::io::IsTerminal;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -9,6 +10,9 @@ use crate::render::render;
 use crate::state::UiState;
 
 pub fn run(snapshot: &Arc<RwLock<Snapshot>>) -> Result<(), TuiError> {
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return Err(TuiError::NotInteractive);
+    }
     let mut terminal = ratatui::init();
     let result = run_loop(&mut terminal, snapshot);
     ratatui::restore();

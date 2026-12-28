@@ -101,6 +101,15 @@ fn analyze_extraction(extraction: &Extraction, git_diff: Option<&GitDiff>) -> Su
             ),
         });
     }
+    if extraction.translation_units_truncated > 0 {
+        notices.push(SurfaceNotice {
+            code: SurfaceNoticeCode::TranslationUnitLimit,
+            message: format!(
+                "translation unit limit reached; {} additional file(s) were truncated and not analyzed.",
+                extraction.translation_units_truncated
+            ),
+        });
+    }
     if entries.is_empty() {
         notices.push(SurfaceNotice {
             code: SurfaceNoticeCode::NoEntryPoints,
@@ -329,7 +338,9 @@ fn find_return_cleanup(
     if function.return_canonical == "void" || function.return_canonical.is_empty() {
         return None;
     }
-    let suffixes = ["_free", "_destroy", "_release", "_unref", "_close"];
+    let suffixes = [
+        "_free", "_destroy", "_release", "_unref", "_close", "_delete",
+    ];
     functions
         .iter()
         .filter(|candidate| candidate.name != function.name)
@@ -903,5 +914,27 @@ mod tests {
         assert_eq!(eval.missed, vec!["d"]);
         assert!((eval.precision - 0.5).abs() < f64::EPSILON);
         assert!((eval.recall - 0.5).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn truncated_translation_units_emit_a_notice() {
+        let extraction = crate::extract::Extraction {
+            functions: Vec::new(),
+            diagnostics: Vec::new(),
+            compile_commands: None,
+            parse_failures: 0,
+            translation_units_truncated: 5,
+            public_header: None,
+            public_functions: std::collections::BTreeSet::new(),
+            call_graph: CallGraph::default(),
+            type_snippets: std::collections::BTreeMap::new(),
+        };
+        let report = analyze_extraction(&extraction, None);
+        let notice = report
+            .notices
+            .iter()
+            .find(|notice| notice.code == SurfaceNoticeCode::TranslationUnitLimit)
+            .expect("expected translation unit limit notice");
+        assert!(notice.message.contains("truncated"));
     }
 }

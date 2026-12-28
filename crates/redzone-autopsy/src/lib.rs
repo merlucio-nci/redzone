@@ -17,8 +17,8 @@ pub use error::AutopsyError;
 pub use hardening::{BinaryHardening, MitigationState, RelroLevel, inspect_binary};
 pub use heap::{ChunkRelation, HeapFrame, HeapGeometry, ShadowCell, ShadowMap, parse_heap};
 pub use heatmap::{
-    ByteInfluence, ByteRole, InfluenceMap, build_influence_map, build_influence_map_with_jobs,
-    default_influence_jobs,
+    ByteInfluence, ByteRole, InfluenceMap, build_influence_map, build_influence_map_with_args,
+    build_influence_map_with_jobs, default_influence_jobs,
 };
 pub use lab::{
     DEFAULT_ASAN_SHADOW_OFFSET, LabEvidence, LabPlan, PostRedzone, lab_gdb_script, lab_plan,

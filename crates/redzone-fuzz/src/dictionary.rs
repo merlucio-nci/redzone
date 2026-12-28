@@ -47,7 +47,7 @@ fn detect_binary_formats(seed: &[u8], formats: &mut BTreeSet<SeedFormat>) {
         add_format(formats, "jpeg", "jpeg.dict");
     }
     if seed.starts_with(b"%PDF-") {
-        add_format(formats, "pdf", "pdf.dict.gz");
+        add_format(formats, "pdf", "pdf.dict");
     }
     if seed.starts_with(b"PK\x03\x04")
         || seed.starts_with(b"PK\x05\x06")
@@ -56,7 +56,7 @@ fn detect_binary_formats(seed: &[u8], formats: &mut BTreeSet<SeedFormat>) {
         add_format(formats, "zip", "zip.dict");
     }
     if seed.starts_with(b"\x7fELF") {
-        add_format(formats, "elf", "x86.dict.gz");
+        add_format(formats, "elf", "x86.dict");
     }
     if seed.starts_with(b"II*\0") || seed.starts_with(b"MM\0*") {
         add_format(formats, "tiff", "tiff.dict");
@@ -71,7 +71,7 @@ fn detect_binary_formats(seed: &[u8], formats: &mut BTreeSet<SeedFormat>) {
         add_format(formats, "ogg", "ogg.dict");
     }
     if seed.starts_with(b"SQLite format 3\0") {
-        add_format(formats, "sqlite", "sql.dict.gz");
+        add_format(formats, "sqlite", "sql.dict");
     }
     if seed.len() >= 8 && &seed[4..8] == b"ftyp" {
         add_format(formats, "mp4", "mp4.dict");
@@ -152,8 +152,16 @@ pub fn select_dictionaries(
     let mut by_path: BTreeMap<PathBuf, SeedFormat> = BTreeMap::new();
     let mut missing = Vec::new();
     for format in &formats {
-        let path = catalog_root.join(format.dictionary);
-        if path.is_file() {
+        let primary = catalog_root.join(format.dictionary);
+        let compressed = catalog_root.join(format!("{}.gz", format.dictionary));
+        let resolved = if primary.is_file() {
+            Some(primary)
+        } else if compressed.is_file() {
+            Some(compressed)
+        } else {
+            None
+        };
+        if let Some(path) = resolved {
             by_path.entry(path).or_insert(*format);
         } else {
             missing.push(format.dictionary.to_owned());
@@ -335,5 +343,32 @@ mod tests {
                 .iter()
                 .any(|path| path.ends_with("png.dict"))
         );
+    }
+
+    #[test]
+    fn plain_pdf_dictionary_name_is_resolved() {
+        let workspace = tempfile::tempdir().unwrap();
+        let seeds = workspace.path().join("seeds");
+        let catalog = workspace.path().join("dictionaries");
+        fs::create_dir_all(&seeds).unwrap();
+        fs::create_dir_all(&catalog).unwrap();
+        write_file(&seeds.join("pdf"), b"%PDF-1.4");
+        write_file(&catalog.join("pdf.dict"), b"dummy");
+        let selection = select_dictionaries(&seeds, &catalog).unwrap();
+        assert_eq!(selection.selected_formats, vec!["pdf".to_owned()]);
+        assert_eq!(selection.paths, vec![catalog.join("pdf.dict")]);
+    }
+
+    #[test]
+    fn compressed_fallback_dictionary_is_resolved() {
+        let workspace = tempfile::tempdir().unwrap();
+        let seeds = workspace.path().join("seeds");
+        let catalog = workspace.path().join("dictionaries");
+        fs::create_dir_all(&seeds).unwrap();
+        fs::create_dir_all(&catalog).unwrap();
+        write_file(&seeds.join("pdf"), b"%PDF-1.4");
+        write_file(&catalog.join("pdf.dict.gz"), b"dummy");
+        let selection = select_dictionaries(&seeds, &catalog).unwrap();
+        assert_eq!(selection.paths, vec![catalog.join("pdf.dict.gz")]);
     }
 }

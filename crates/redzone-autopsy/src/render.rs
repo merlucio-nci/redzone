@@ -15,7 +15,7 @@ use crate::error::AutopsyError;
 use crate::hardening::{BinaryHardening, inspect_binary};
 use crate::heap::{HeapGeometry, parse_heap};
 use crate::heatmap::{
-    ByteRole, InfluenceMap, build_influence_map_with_jobs, default_influence_jobs,
+    ByteRole, InfluenceMap, build_influence_map_with_args, default_influence_jobs,
 };
 use crate::lab::{LabEvidence, probe_lab};
 use crate::reachability::{ReachabilityEvidence, SurfaceJson, load_surface, reachability_for};
@@ -234,11 +234,12 @@ pub fn build_dossier(options: &DossierOptions) -> Result<AutopsyDossier, Autopsy
             );
         }
         let influence = if target_is_binary {
-            match build_influence_map_with_jobs(
+            match build_influence_map_with_args(
                 &target,
                 &representative.input,
                 probes,
                 default_influence_jobs(),
+                &options.target_args,
             ) {
                 Ok(map) => map,
                 Err(error) => {

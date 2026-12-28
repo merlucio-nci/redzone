@@ -26,8 +26,16 @@ impl Store {
     fn from_connection(connection: Connection) -> Result<Self, CoreError> {
         connection.pragma_update(None, "foreign_keys", "ON")?;
         connection.busy_timeout(Duration::from_secs(5))?;
+        let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        let tables: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('campaigns', 'crashes')",
+            [],
+            |row| row.get(0),
+        )?;
         let store = Self { connection };
-        store.migrate()?;
+        if version < 1 || tables < 2 {
+            store.migrate()?;
+        }
         Ok(store)
     }
 
@@ -366,5 +374,23 @@ WRITE of size 1 at 0x10 thread T0
                 .collect::<Vec<_>>(),
             vec![first, second]
         );
+    }
+
+    #[test]
+    fn reopens_existing_database_without_schema_writes() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("readonly.db");
+        {
+            let store = Store::open(&path).unwrap();
+            store
+                .create_campaign("readonly", TreeProvenance::Field)
+                .unwrap();
+        }
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.campaigns().unwrap().len(), 1);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
     }
 }

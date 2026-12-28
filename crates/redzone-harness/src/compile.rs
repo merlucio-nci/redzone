@@ -5,6 +5,20 @@ use std::process::Command;
 use crate::error::HarnessError;
 use crate::model::HarnessCompileOptions;
 
+const DEFAULT_DRIVER: &str = "/usr/lib/afl/libAFLDriver.a";
+const FALLBACK_DRIVER: &str = "/usr/local/lib/afl/libAFLDriver.a";
+
+fn resolve_driver_with(requested: &Path, fallback: &Path) -> PathBuf {
+    if requested == Path::new(DEFAULT_DRIVER) && !requested.is_file() && fallback.is_file() {
+        return fallback.to_path_buf();
+    }
+    requested.to_path_buf()
+}
+
+fn resolve_driver(requested: &Path) -> PathBuf {
+    resolve_driver_with(requested, Path::new(FALLBACK_DRIVER))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HarnessCompileResult {
     pub output: PathBuf,
@@ -21,7 +35,8 @@ pub fn compile_harness(
             detail: format!("harness source `{}` is missing", source.display()),
         });
     }
-    if !options.driver.is_file() {
+    let driver = resolve_driver(&options.driver);
+    if !driver.is_file() {
         return Err(HarnessError::Unsupported {
             detail: format!(
                 "libAFLDriver `{}` is missing; install afl++",
@@ -53,7 +68,7 @@ pub fn compile_harness(
     for library in &options.libraries {
         args.push(library.to_string_lossy().into_owned());
     }
-    args.push(options.driver.to_string_lossy().into_owned());
+    args.push(driver.to_string_lossy().into_owned());
     args.push("-Wl,--end-group".to_owned());
     args.push("-o".to_owned());
     args.push(options.output.to_string_lossy().into_owned());
@@ -93,4 +108,27 @@ pub fn compile_harness(
         output: options.output.clone(),
         stderr,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_driver_falls_back_to_usr_local() {
+        let fallback = Path::new("/etc/hostname");
+        let resolved = resolve_driver_with(Path::new(DEFAULT_DRIVER), fallback);
+        if Path::new(DEFAULT_DRIVER).is_file() {
+            assert_eq!(resolved, PathBuf::from(DEFAULT_DRIVER));
+        } else {
+            assert_eq!(resolved, fallback.to_path_buf());
+        }
+    }
+
+    #[test]
+    fn explicit_custom_driver_is_not_rewritten() {
+        let requested = Path::new("/opt/custom/libAFLDriver.a");
+        let resolved = resolve_driver_with(requested, Path::new("/etc/hostname"));
+        assert_eq!(resolved, requested.to_path_buf());
+    }
 }

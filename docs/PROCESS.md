@@ -45,7 +45,7 @@ Deterministic synthesis refuses unsized buffers, producerless opaque contexts, c
 4. `judge_novelty` — the harness beats a no-op baseline's edge count.
 5. `judge_stability` — five LeakSanitizer-enabled invocations finish under five seconds without leaks; unsupported LSan environments degrade gracefully with a notice.
 
-A harness that fails any oracle is not accepted.
+A harness that fails any oracle is not accepted and `redzone verify` exits non-zero. When LeakSanitizer is unavailable (for example inside an unprivileged container without `ptrace`), `judge_stability` still runs five no-leak invocations under the one-second per-run and five-second total speed budget and reports the degraded mode in its detail.
 
 ### Optional agentic loop
 
@@ -56,9 +56,9 @@ redzone harness <SOURCE> --llm --seeds <SEEDS> --manifest <WORK>/build/build_man
 
 1. The deterministic attempt runs first. If it passes, no LLM call is made.
 2. Otherwise the loop assembles the signature, type snippets, real test/example usage, the previous candidate and the exact compiler/oracle diagnostic into a prompt capped below 8 KB.
-3. The candidate passes a static pre-compile safety gate: no `main()`, process execution, sockets, file removal, permission changes, dynamic loading or inline assembly.
+3. The candidate passes a static pre-compile safety gate: no `main()`, process execution (`system`, `popen`, `exec*`, `posix_spawn*`, `syscall`), sockets, filesystem mutation (`fopen`, `open`, `rename`, `unlink`, `remove`, `chmod`, `chown`), dynamic loading (`dlopen`, `dlsym`), inline assembly, token pasting (`##`), or comment/line-continuation obfuscation.
 4. The candidate is compiled and run through all five oracles.
-5. A verified candidate is written to `--out`. If every iteration fails, the last candidate is written to `<out>.rejected.c`, the full per-attempt trace is printed and the command exits non-zero.
+5. A verified candidate is written to `--out` and its compiled binary to `<out>.harness`. If every iteration fails, the last candidate is written to `<out>.rejected.c`, the full per-attempt trace is printed and the command exits non-zero.
 
 ## 4. Fuzzing and hang triage
 
@@ -68,7 +68,9 @@ redzone fuzz --target <HARNESS_BINARY> --seeds <SEEDS> --findings <FINDINGS> --d
 redzone hangs --findings <FINDINGS> --target <HARNESS_BINARY> [--json]
 ```
 
-- Instances are bounded by the operator and the host's memory envelope.
+- Instances are bounded by the host's memory envelope: `redzone fuzz` caps `--instances` at `max(1, (available_mib - 256) / 128)` using the smaller of `/proc/meminfo` `MemAvailable` and the current cgroup's `memory.max - memory.current`, logging a warning when capped.
+- Existing `findings/` output with `fuzzer_stats` is resumed automatically (`AFL_AUTORESUME=1`); `--target-arg` templates are honoured by fuzz harvest, `import`, `minimize` and `dossier` influence/lab replays.
+- `P1-CompatLimit`: C++ class methods (`CXXMethod`), overloaded-name collapsing, C++ harness linkage without `extern "C"`/`-lstdc++`, plain Make without `compile_commands.json`, non-autoconf `./configure`, and native non-ASAN SIGSEGV ingestion are documented boundaries (see README).
 - Crashes are replayed and persisted; unsymbolized crashes remain unkeyed rather than being bucketed.
 - `hangs` buckets inputs by the top GDB frame (or `unsymbolized-hang`) without inserting non-crashes into the database.
 - `corpus` distils seeds with `afl-cmin`; `import` harvests a killed campaign; `minimize` produces one verified reproducer per keyed group.
